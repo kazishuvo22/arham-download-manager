@@ -3,6 +3,7 @@
 mod app;
 mod icon;
 mod theme;
+mod ui;
 
 use std::path::PathBuf;
 use std::sync::Arc;
