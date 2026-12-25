@@ -1,0 +1,201 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use adm_core::{DownloadConfig, DownloadManager, DownloadStatus, FileCategory};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::Handle;
+
+async fn start_range_server(payload: Vec<u8>, chunk_delay_ms: u64) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    let data = Arc::new(payload);
+
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((socket, _)) = listener.accept().await else {
+                break;
+            };
+            let d = Arc::clone(&data);
+            tokio::spawn(async move {
+                let _ = serve(socket, d, chunk_delay_ms).await;
+            });
+        }
+    });
+
+    (addr, handle)
+}
+
+async fn serve(mut stream: TcpStream, data: Arc<Vec<u8>>, chunk_delay_ms: u64) -> std::io::Result<()> {
+    let total = data.len();
+    loop {
+        let mut buf = Vec::with_capacity(1024);
+        let mut tmp = [0u8; 512];
+        loop {
+            let n = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut tmp)).await {
+                Ok(Ok(0)) | Err(_) => return Ok(()),
+                Ok(Ok(n)) => n,
+                Ok(Err(e)) => return Err(e),
+            };
+            buf.extend_from_slice(&tmp[..n]);
+            if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let mut lines = text.lines();
+        let method = lines.next().and_then(|l| l.split_whitespace().next()).unwrap_or("");
+        if method == "HEAD" {
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nAccept-Ranges: bytes\r\nETag: \"q1\"\r\nConnection: keep-alive\r\n\r\n"
+            );
+            stream.write_all(resp.as_bytes()).await?;
+            continue;
+        }
+        let mut range = None;
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.trim().eq_ignore_ascii_case("range") {
+                    range = Some(v.trim().to_string());
+                }
+            }
+        }
+        let (s, e, partial) = if let Some(spec) = range.as_deref().and_then(|r| r.strip_prefix("bytes=")) {
+            let (a, b) = spec.split_once('-').unwrap_or(("0", ""));
+            let s = a.trim().parse::<usize>().unwrap_or(0);
+            let e = b.trim().parse::<usize>().unwrap_or(total.saturating_sub(1)).min(total.saturating_sub(1));
+            (s, e, true)
+        } else {
+            (0, total.saturating_sub(1), false)
+        };
+        let slice = &data[s..=e];
+        let hdr = if partial {
+            format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {s}-{e}/{total}\r\nAccept-Ranges: bytes\r\nETag: \"q1\"\r\nConnection: keep-alive\r\n\r\n",
+                slice.len()
+            )
+        } else {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nETag: \"q1\"\r\nConnection: keep-alive\r\n\r\n",
+                slice.len()
+            )
+        };
+        stream.write_all(hdr.as_bytes()).await?;
+        for chunk in slice.chunks(32 * 1024) {
+            if chunk_delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(chunk_delay_ms)).await;
+            }
+            if stream.write_all(chunk).await.is_err() {
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn unique_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let d = std::env::temp_dir().join(format!("adm_queue_{tag}_{nanos}"));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[tokio::test]
+async fn queue_manager_respects_concurrency_and_completes_batch() {
+    let payload = vec![0x5Au8; 1024 * 1024];
+    let (addr, srv) = start_range_server(payload, 0).await;
+    let dir = unique_dir("batch");
+    let db = dir.join("queue.db");
+
+    let cfg = DownloadConfig {
+        max_connections: 4,
+        min_split_size: 128 * 1024,
+        ..Default::default()
+    };
+
+    let mgr = DownloadManager::new(db, 2, cfg, Handle::current()).unwrap();
+    let urls = vec![
+        format!("{addr}/one.zip"),
+        format!("{addr}/two.pdf"),
+        format!("{addr}/three.mp4"),
+        format!("{addr}/four.exe"),
+    ];
+    let ids: Vec<String> = mgr
+        .enqueue_batch(urls, dir.clone(), None)
+        .into_iter()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(ids.len(), 4);
+
+    // Wait up to 10s for all 4 downloads to finish.
+    let mut all_done = false;
+    for _ in 0..200 {
+        let items = mgr.list_items();
+        if items.iter().all(|i| i.status == DownloadStatus::Completed) {
+            all_done = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(all_done, "expected all 4 queued downloads to complete");
+
+    assert_eq!(mgr.get_item(&ids[0]).unwrap().category, FileCategory::Compressed);
+    assert_eq!(mgr.get_item(&ids[1]).unwrap().category, FileCategory::Documents);
+    assert_eq!(mgr.get_item(&ids[2]).unwrap().category, FileCategory::Video);
+    assert_eq!(mgr.get_item(&ids[3]).unwrap().category, FileCategory::Programs);
+    for name in ["one.zip", "two.pdf", "three.mp4", "four.exe"] {
+        assert_eq!(std::fs::metadata(dir.join(name)).unwrap().len(), 1024 * 1024);
+    }
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn queue_manager_pause_and_resume() {
+    let payload = vec![0x33u8; 1024 * 1024];
+    let (addr, srv) = start_range_server(payload, 35).await;
+    let dir = unique_dir("pr");
+    let db = dir.join("queue.db");
+
+    let cfg = DownloadConfig {
+        max_connections: 2,
+        min_split_size: 128 * 1024,
+        write_buffer_size: 32 * 1024,
+        ..Default::default()
+    };
+
+    let mgr = DownloadManager::new(db, 2, cfg, Handle::current()).unwrap();
+    let id = mgr
+        .enqueue(format!("{addr}/slow.bin"), dir.clone(), None)
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    mgr.pause(&id);
+
+    let mut paused = false;
+    for _ in 0..80 {
+        if mgr.get_item(&id).unwrap().status == DownloadStatus::Paused {
+            paused = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(paused, "expected download to reach Paused");
+
+    mgr.resume(&id).unwrap();
+
+    let mut completed = false;
+    for _ in 0..200 {
+        if mgr.get_item(&id).unwrap().status == DownloadStatus::Completed {
+            completed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(completed, "expected resumed download to complete");
+    assert_eq!(std::fs::metadata(dir.join("slow.bin")).unwrap().len(), 1024 * 1024);
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

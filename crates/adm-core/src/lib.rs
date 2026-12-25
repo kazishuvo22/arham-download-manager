@@ -1,9 +1,11 @@
 //! Arham Download Manager core engine library.
 
+pub mod category;
 pub mod config;
 pub mod engine;
 pub mod error;
 pub mod probe;
+pub mod queue;
 pub mod scheduler;
 pub mod state;
 pub mod storage;
@@ -14,10 +16,12 @@ pub mod worker;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub use category::FileCategory;
 pub use config::DownloadConfig;
-pub use engine::{ControlHandle, DownloadEngine, DownloadOutcome};
+pub use engine::{generate_download_id, ControlHandle, DownloadEngine, DownloadOutcome};
 pub use error::{AdmError, Result};
 pub use probe::{probe_url, ProbeResult};
+pub use queue::{DownloadManager, ManagedDownload};
 pub use scheduler::SegmentCoordinator;
 pub use state::{default_state_db_path, DownloadRecord, DownloadStatus, SegmentRecord, StateStore};
 pub use storage::{finalize, temp_part_path, PositionalWriter};

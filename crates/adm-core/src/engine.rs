@@ -106,6 +106,22 @@ impl DownloadEngine {
         &self,
         url: &str,
         output_path: &Path,
+        config: DownloadConfig,
+        progress_tx: Option<mpsc::Sender<DownloadSnapshot>>,
+        control: ControlHandle,
+    ) -> Result<DownloadOutcome> {
+        let download_id = generate_download_id(url);
+        self.download_with_id(download_id, url, output_path, config, progress_tx, control)
+            .await
+    }
+
+    /// Starts a fresh download using a caller-supplied `download_id` (used by `DownloadManager`
+    /// so queue items can be tracked immediately before spawning).
+    pub async fn download_with_id(
+        &self,
+        download_id: String,
+        url: &str,
+        output_path: &Path,
         mut config: DownloadConfig,
         progress_tx: Option<mpsc::Sender<DownloadSnapshot>>,
         control: ControlHandle,
@@ -127,7 +143,6 @@ impl DownloadEngine {
             .unwrap_or_else(default_state_db_path);
         let store = StateStore::open(&db_path)?;
 
-        let download_id = generate_download_id(url);
         let now = now_unix_secs();
         let record = DownloadRecord {
             id: download_id.clone(),
@@ -559,7 +574,8 @@ impl DownloadEngine {
     }
 }
 
-fn generate_download_id(url: &str) -> String {
+/// Generates a compact, readable unique download ID from `url` and wall-clock time.
+pub fn generate_download_id(url: &str) -> String {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
