@@ -1,0 +1,16 @@
+[package]
+name = "adm-cli"
+description = "Lightweight CLI frontend for Arham Download Manager"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "adm"
+path = "src/main.rs"
+
+[dependencies]
+adm-core = { path = "../adm-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
+clap = { version = "4", features = ["derive"] }
