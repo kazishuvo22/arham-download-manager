@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/adm-core",
     "crates/adm-cli",
+    "crates/adm-gui",
 ]
 
 [workspace.package]

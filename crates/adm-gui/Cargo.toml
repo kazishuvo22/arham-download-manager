@@ -1,0 +1,18 @@
+[package]
+name = "adm-gui"
+description = "Lightweight pure-native desktop GUI for Arham Download Manager"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "adm-gui"
+path = "src/main.rs"
+
+[dependencies]
+adm-core = { path = "../adm-core" }
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net"] }
+tray-icon = "0.20"
+arboard = "3"
