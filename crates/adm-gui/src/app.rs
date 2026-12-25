@@ -10,6 +10,7 @@ use crate::theme::{apply_theme, Palette, ThemeMode};
 use crate::ui::dashboard::{self, RowAction};
 use crate::ui::dialogs::{self, AddUrlAction, AddUrlDialog, BatchDialog};
 use crate::ui::format::open_containing_folder;
+use crate::ui::inspector::{self, InspectorAction};
 use crate::ui::{sidebar, toolbar};
 
 /// High-level download status filter shown in the left sidebar.
@@ -36,6 +37,7 @@ pub struct AdmApp {
     pub add_dialog: AddUrlDialog,
     pub batch_dialog: BatchDialog,
     pub status_toast: Option<String>,
+    pub inspector_speed_input: String,
 }
 
 impl AdmApp {
@@ -61,6 +63,7 @@ impl AdmApp {
             add_dialog: AddUrlDialog::new(default_download_dir.clone(), default_conns),
             batch_dialog: BatchDialog::new(default_download_dir, default_conns),
             status_toast: None,
+            inspector_speed_input: "0".into(),
         }
     }
 
@@ -142,6 +145,29 @@ impl eframe::App for AdmApp {
             active_count,
             pal,
         );
+
+        if let Some(selected_item) = self
+            .selected_id
+            .as_deref()
+            .and_then(|id| all_items.iter().find(|i| i.id == id))
+        {
+            if let Some(insp_action) =
+                inspector::show(ctx, selected_item, &mut self.inspector_speed_input, pal)
+            {
+                match insp_action {
+                    InspectorAction::Pause(id) => self.manager.pause(&id),
+                    InspectorAction::Resume(id) => {
+                        let _ = self.manager.resume(&id);
+                    }
+                    InspectorAction::Cancel(id) => self.manager.cancel(&id),
+                    InspectorAction::SetSpeedLimit { id, bps } => {
+                        self.manager.set_download_speed_limit(&id, bps);
+                    }
+                    InspectorAction::OpenFolder(path) => open_containing_folder(&path),
+                    InspectorAction::CopyUrl(url) => self.copy_to_clipboard(&url),
+                }
+            }
+        }
 
         let query = self.search_query.trim().to_ascii_lowercase();
         let filtered: Vec<_> = all_items
