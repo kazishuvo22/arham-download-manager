@@ -14,12 +14,16 @@ pub struct ToolbarActions {
     pub remove_selected: bool,
     pub pause_all: bool,
     pub resume_all: bool,
+    pub start_demo: bool,
+    pub open_settings: bool,
+    pub toggle_clipboard: bool,
     pub toggle_theme: bool,
 }
 
 pub fn show(
     ctx: &egui::Context,
     selected_status: Option<DownloadStatus>,
+    clipboard_enabled: bool,
     theme_mode: ThemeMode,
 ) -> ToolbarActions {
     let mut actions = ToolbarActions::default();
@@ -83,13 +87,34 @@ pub fn show(
                     actions.resume_all = true;
                 }
 
+                ui.separator();
+
+                if ui
+                    .button("Demo 16 MiB")
+                    .on_hover_text("Run an in-process 8-thread 16 MiB localhost download demo")
+                    .clicked()
+                {
+                    actions.start_demo = true;
+                }
+
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = match theme_mode {
+                    let theme_label = match theme_mode {
                         ThemeMode::Dark => "Light",
                         ThemeMode::Light => "Dark",
                     };
-                    if ui.button(label).clicked() {
+                    if ui.button(theme_label).clicked() {
                         actions.toggle_theme = true;
+                    }
+                    if ui.button("Settings").clicked() {
+                        actions.open_settings = true;
+                    }
+                    let cb_label = if clipboard_enabled {
+                        "Clipboard: ON"
+                    } else {
+                        "Clipboard: OFF"
+                    };
+                    if ui.selectable_label(clipboard_enabled, cb_label).clicked() {
+                        actions.toggle_clipboard = true;
                     }
                 });
             });

@@ -12,6 +12,7 @@ pub fn show(
     category_filter: &mut FileCategory,
     aggregate_speed_bps: f64,
     active_count: usize,
+    clipboard_enabled: bool,
     pal: Palette,
 ) {
     egui::SidePanel::left("adm_sidebar")
@@ -104,6 +105,14 @@ pub fn show(
                     .inner_margin(8.0)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new(format!(
+                                "Clipboard: {}",
+                                if clipboard_enabled { "Watching" } else { "Off" }
+                            ))
+                            .small()
+                            .color(pal.text_muted),
+                        );
                         ui.label(
                             RichText::new(format!("Active: {active_count}"))
                                 .small()

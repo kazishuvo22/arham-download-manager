@@ -6,11 +6,15 @@ use adm_core::{probe_url, DownloadConfig, DownloadEngine, DownloadManager, FileC
 use eframe::egui;
 use tokio::runtime::Runtime;
 
+use crate::clipboard::ClipboardWatcher;
+use crate::demo;
 use crate::theme::{apply_theme, Palette, ThemeMode};
+use crate::tray::{TrayAction, TrayController};
 use crate::ui::dashboard::{self, RowAction};
 use crate::ui::dialogs::{self, AddUrlAction, AddUrlDialog, BatchDialog};
 use crate::ui::format::open_containing_folder;
 use crate::ui::inspector::{self, InspectorAction};
+use crate::ui::settings::{self, SettingsDialog};
 use crate::ui::{sidebar, toolbar};
 
 /// High-level download status filter shown in the left sidebar.
@@ -36,8 +40,13 @@ pub struct AdmApp {
     pub theme_mode: ThemeMode,
     pub add_dialog: AddUrlDialog,
     pub batch_dialog: BatchDialog,
+    pub settings_dialog: SettingsDialog,
     pub status_toast: Option<String>,
     pub inspector_speed_input: String,
+    pub clipboard: ClipboardWatcher,
+    pub tray: Option<TrayController>,
+    pub minimize_to_tray: bool,
+    quitting: bool,
 }
 
 impl AdmApp {
@@ -50,6 +59,10 @@ impl AdmApp {
         let theme_mode = ThemeMode::Dark;
         apply_theme(&cc.egui_ctx, theme_mode);
         let default_conns = manager.default_connections();
+        let max_concurrent = manager.max_concurrent();
+        let global_limit = manager.global_speed_limit();
+        let tray = TrayController::try_new();
+        let minimize_to_tray = tray.is_some();
 
         Self {
             rt,
@@ -61,9 +74,22 @@ impl AdmApp {
             search_query: String::new(),
             theme_mode,
             add_dialog: AddUrlDialog::new(default_download_dir.clone(), default_conns),
-            batch_dialog: BatchDialog::new(default_download_dir, default_conns),
+            batch_dialog: BatchDialog::new(default_download_dir.clone(), default_conns),
+            settings_dialog: SettingsDialog::new(
+                default_download_dir,
+                default_conns,
+                max_concurrent,
+                global_limit,
+                false,
+                minimize_to_tray,
+                theme_mode,
+            ),
             status_toast: None,
             inspector_speed_input: "0".into(),
+            clipboard: ClipboardWatcher::new(false),
+            tray,
+            minimize_to_tray,
+            quitting: false,
         }
     }
 
@@ -73,10 +99,51 @@ impl AdmApp {
             self.status_toast = Some("Copied URL to clipboard".into());
         }
     }
+
+    fn handle_tray_and_close(&mut self, ctx: &egui::Context) {
+        if let Some(ref tray) = self.tray {
+            if let Some(action) = tray.poll() {
+                match action {
+                    TrayAction::Show => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                    TrayAction::PauseAll => self.manager.pause_all(),
+                    TrayAction::ResumeAll => self.manager.resume_all(),
+                    TrayAction::Quit => {
+                        self.quitting = true;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                }
+            }
+        }
+
+        if self.minimize_to_tray
+            && self.tray.is_some()
+            && !self.quitting
+            && ctx.input(|i| i.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+    }
 }
 
 impl eframe::App for AdmApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.handle_tray_and_close(ctx);
+
+        // Opt-in clipboard URL detection.
+        if let Some(url) = self.clipboard.poll() {
+            self.add_dialog.open_with_url(
+                url,
+                &self.default_download_dir,
+                self.manager.default_connections(),
+            );
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+
         let pal = Palette::for_mode(self.theme_mode);
         let all_items = self.manager.list_items();
         let active_count = self.manager.active_count();
@@ -88,7 +155,12 @@ impl eframe::App for AdmApp {
             .and_then(|id| all_items.iter().find(|i| i.id == id))
             .map(|i| i.status);
 
-        let tb = toolbar::show(ctx, selected_status, self.theme_mode);
+        let tb = toolbar::show(
+            ctx,
+            selected_status,
+            self.clipboard.enabled,
+            self.theme_mode,
+        );
         if tb.open_add_url {
             self.add_dialog.open_with_url(
                 String::new(),
@@ -128,6 +200,32 @@ impl eframe::App for AdmApp {
         if tb.resume_all {
             self.manager.resume_all();
         }
+        if tb.start_demo {
+            match demo::start_demo_download(
+                self.rt.handle(),
+                &self.manager,
+                &self.default_download_dir,
+            ) {
+                Ok(id) => {
+                    self.selected_id = Some(id);
+                    self.status_toast = Some("Started 16 MiB 8-thread local demo".into());
+                }
+                Err(e) => self.status_toast = Some(e),
+            }
+        }
+        if tb.open_settings {
+            self.settings_dialog.download_dir =
+                self.default_download_dir.to_string_lossy().into_owned();
+            self.settings_dialog.default_connections = self.manager.default_connections();
+            self.settings_dialog.max_concurrent = self.manager.max_concurrent();
+            self.settings_dialog.clipboard_watch = self.clipboard.enabled;
+            self.settings_dialog.minimize_to_tray = self.minimize_to_tray;
+            self.settings_dialog.theme_mode = self.theme_mode;
+            self.settings_dialog.open = true;
+        }
+        if tb.toggle_clipboard {
+            self.clipboard.enabled = !self.clipboard.enabled;
+        }
         if tb.toggle_theme {
             self.theme_mode = match self.theme_mode {
                 ThemeMode::Dark => ThemeMode::Light,
@@ -143,6 +241,7 @@ impl eframe::App for AdmApp {
             &mut self.category_filter,
             aggregate_speed,
             active_count,
+            self.clipboard.enabled,
             pal,
         );
 
@@ -256,6 +355,20 @@ impl eframe::App for AdmApp {
                 ..Default::default()
             };
             let _ = self.manager.enqueue_batch(urls, dir, Some(cfg));
+        }
+
+        if let Some(saved) = settings::show_settings(ctx, &mut self.settings_dialog, pal) {
+            self.default_download_dir = saved.download_dir;
+            self.manager.set_default_connections(saved.default_connections);
+            self.manager.set_max_concurrent(saved.max_concurrent);
+            self.manager
+                .set_global_speed_limit(saved.global_speed_limit_bps);
+            self.clipboard.enabled = saved.clipboard_watch;
+            self.minimize_to_tray = saved.minimize_to_tray;
+            if self.theme_mode != saved.theme_mode {
+                self.theme_mode = saved.theme_mode;
+                apply_theme(ctx, self.theme_mode);
+            }
         }
 
         let interval = if active_count > 0 || self.add_dialog.probing {

@@ -1,8 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod clipboard;
+mod demo;
 mod icon;
 mod theme;
+mod tray;
 mod ui;
 
 use std::path::PathBuf;
