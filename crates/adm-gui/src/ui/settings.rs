@@ -15,6 +15,8 @@ pub struct SettingsDialog {
     pub clipboard_watch: bool,
     pub minimize_to_tray: bool,
     pub theme_mode: ThemeMode,
+    pub chrome_ext_id: String,
+    pub native_host_status: Option<String>,
     pub error: Option<String>,
 }
 
@@ -41,6 +43,8 @@ impl SettingsDialog {
             clipboard_watch,
             minimize_to_tray,
             theme_mode,
+            chrome_ext_id: String::new(),
+            native_host_status: None,
             error: None,
         }
     }
@@ -57,26 +61,33 @@ pub struct SavedSettings {
     pub theme_mode: ThemeMode,
 }
 
+/// Action returned from the Settings modal dialog.
+pub enum SettingsAction {
+    Save(SavedSettings),
+    InstallNativeHost(Option<String>),
+}
+
 pub fn show_settings(
     ctx: &egui::Context,
     dlg: &mut SettingsDialog,
+    ipc_port: Option<u16>,
     pal: Palette,
-) -> Option<SavedSettings> {
+) -> Option<SettingsAction> {
     if !dlg.open {
         return None;
     }
 
-    let mut saved = None;
+    let mut action = None;
     let mut keep_open = dlg.open;
 
     egui::Window::new("Settings")
         .open(&mut keep_open)
         .collapsible(false)
         .resizable(false)
-        .default_width(440.0)
+        .default_width(460.0)
         .show(ctx, |ui| {
             ui.label("Default download folder:");
-            ui.add(egui::TextEdit::singleline(&mut dlg.download_dir).desired_width(400.0));
+            ui.add(egui::TextEdit::singleline(&mut dlg.download_dir).desired_width(420.0));
 
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -111,6 +122,51 @@ pub fn show_settings(
                 ui.radio_value(&mut dlg.theme_mode, ThemeMode::Light, "Light");
             });
 
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("BROWSER INTEGRATION")
+                    .small()
+                    .strong()
+                    .color(pal.text_muted),
+            );
+            let ipc_label = match ipc_port {
+                Some(port) => format!("IPC Bridge: Listening on 127.0.0.1:{port}"),
+                None => "IPC Bridge: Unavailable".into(),
+            };
+            ui.label(
+                RichText::new(ipc_label)
+                    .small()
+                    .color(if ipc_port.is_some() {
+                        pal.completed_seg
+                    } else {
+                        pal.failed_seg
+                    }),
+            );
+            ui.label(
+                RichText::new("Native Host ID: com.arham.download_manager")
+                    .small()
+                    .color(pal.text_muted),
+            );
+            ui.horizontal(|ui| {
+                ui.label("Extension ID:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut dlg.chrome_ext_id)
+                        .desired_width(220.0)
+                        .hint_text("Chrome/Edge ID (optional)"),
+                );
+                if ui.button("Install Native Host").clicked() {
+                    let ext = dlg.chrome_ext_id.trim();
+                    action = Some(SettingsAction::InstallNativeHost(
+                        (!ext.is_empty()).then(|| ext.to_string()),
+                    ));
+                }
+            });
+            if let Some(ref status) = dlg.native_host_status {
+                ui.label(RichText::new(status).small().color(pal.accent));
+            }
+
             if let Some(ref err) = dlg.error {
                 ui.add_space(4.0);
                 ui.label(RichText::new(err).small().color(pal.failed_seg));
@@ -121,7 +177,7 @@ pub fn show_settings(
                 if ui.button(RichText::new("Save").strong()).clicked() {
                     match parse_rate(&dlg.global_speed_limit) {
                         Ok(bps) => {
-                            saved = Some(SavedSettings {
+                            action = Some(SettingsAction::Save(SavedSettings {
                                 download_dir: PathBuf::from(dlg.download_dir.trim()),
                                 default_connections: dlg.default_connections,
                                 max_concurrent: dlg.max_concurrent,
@@ -129,7 +185,7 @@ pub fn show_settings(
                                 clipboard_watch: dlg.clipboard_watch,
                                 minimize_to_tray: dlg.minimize_to_tray,
                                 theme_mode: dlg.theme_mode,
-                            });
+                            }));
                             dlg.error = None;
                             dlg.open = false;
                         }
@@ -145,5 +201,5 @@ pub fn show_settings(
     if !keep_open {
         dlg.open = false;
     }
-    saved
+    action
 }

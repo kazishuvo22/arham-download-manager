@@ -2,9 +2,13 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use adm_core::{probe_url, DownloadConfig, DownloadEngine, DownloadManager, FileCategory};
+use adm_core::{
+    default_ipc_endpoint_path, probe_url, DownloadConfig, DownloadEngine, DownloadManager,
+    FileCategory, IpcServer,
+};
 use eframe::egui;
 use tokio::runtime::Runtime;
+use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::clipboard::ClipboardWatcher;
 use crate::demo;
@@ -14,7 +18,7 @@ use crate::ui::dashboard::{self, RowAction};
 use crate::ui::dialogs::{self, AddUrlAction, AddUrlDialog, BatchDialog};
 use crate::ui::format::open_containing_folder;
 use crate::ui::inspector::{self, InspectorAction};
-use crate::ui::settings::{self, SettingsDialog};
+use crate::ui::settings::{self, SettingsAction, SettingsDialog};
 use crate::ui::{sidebar, toolbar};
 
 /// High-level download status filter shown in the left sidebar.
@@ -46,6 +50,8 @@ pub struct AdmApp {
     pub clipboard: ClipboardWatcher,
     pub tray: Option<TrayController>,
     pub minimize_to_tray: bool,
+    pub ipc_server: Option<IpcServer>,
+    ipc_notify_rx: tokio_mpsc::UnboundedReceiver<String>,
     quitting: bool,
 }
 
@@ -63,6 +69,15 @@ impl AdmApp {
         let global_limit = manager.global_speed_limit();
         let tray = TrayController::try_new();
         let minimize_to_tray = tray.is_some();
+        let (ipc_notify_tx, ipc_notify_rx) = tokio_mpsc::unbounded_channel();
+        let ipc_server = IpcServer::start(
+            manager.clone(),
+            default_download_dir.clone(),
+            default_ipc_endpoint_path(),
+            rt.handle(),
+            Some(ipc_notify_tx),
+        )
+        .ok();
 
         Self {
             rt,
@@ -89,6 +104,8 @@ impl AdmApp {
             clipboard: ClipboardWatcher::new(false),
             tray,
             minimize_to_tray,
+            ipc_server,
+            ipc_notify_rx,
             quitting: false,
         }
     }
@@ -132,6 +149,14 @@ impl AdmApp {
 impl eframe::App for AdmApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_tray_and_close(ctx);
+
+        // Select and surface downloads handed off from browser extension via local IPC.
+        while let Ok(new_id) = self.ipc_notify_rx.try_recv() {
+            self.selected_id = Some(new_id);
+            self.status_toast = Some("Download received from browser extension".into());
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
 
         // Opt-in clipboard URL detection.
         if let Some(url) = self.clipboard.poll() {
@@ -357,17 +382,27 @@ impl eframe::App for AdmApp {
             let _ = self.manager.enqueue_batch(urls, dir, Some(cfg));
         }
 
-        if let Some(saved) = settings::show_settings(ctx, &mut self.settings_dialog, pal) {
-            self.default_download_dir = saved.download_dir;
-            self.manager.set_default_connections(saved.default_connections);
-            self.manager.set_max_concurrent(saved.max_concurrent);
-            self.manager
-                .set_global_speed_limit(saved.global_speed_limit_bps);
-            self.clipboard.enabled = saved.clipboard_watch;
-            self.minimize_to_tray = saved.minimize_to_tray;
-            if self.theme_mode != saved.theme_mode {
-                self.theme_mode = saved.theme_mode;
-                apply_theme(ctx, self.theme_mode);
+        let ipc_port = self.ipc_server.as_ref().map(|s| s.port());
+        if let Some(settings_action) =
+            settings::show_settings(ctx, &mut self.settings_dialog, ipc_port, pal)
+        {
+            match settings_action {
+                SettingsAction::Save(saved) => {
+                    self.default_download_dir = saved.download_dir;
+                    self.manager.set_default_connections(saved.default_connections);
+                    self.manager.set_max_concurrent(saved.max_concurrent);
+                    self.manager
+                        .set_global_speed_limit(saved.global_speed_limit_bps);
+                    self.clipboard.enabled = saved.clipboard_watch;
+                    self.minimize_to_tray = saved.minimize_to_tray;
+                    if self.theme_mode != saved.theme_mode {
+                        self.theme_mode = saved.theme_mode;
+                        apply_theme(ctx, self.theme_mode);
+                    }
+                }
+                SettingsAction::InstallNativeHost(ext_id) => {
+                    self.settings_dialog.native_host_status = Some(install_native_host_bin(ext_id));
+                }
             }
         }
 
@@ -377,5 +412,33 @@ impl eframe::App for AdmApp {
             Duration::from_millis(250)
         };
         ctx.request_repaint_after(interval);
+    }
+}
+
+fn install_native_host_bin(ext_id: Option<String>) -> String {
+    let Ok(exe) = std::env::current_exe() else {
+        return "Failed to resolve current executable path.".into();
+    };
+    let host_name = if cfg!(windows) {
+        "adm-native-host.exe"
+    } else {
+        "adm-native-host"
+    };
+    let host_path = exe.with_file_name(host_name);
+    if !host_path.exists() {
+        return format!("Not found next to GUI: {}", host_path.display());
+    }
+    let mut cmd = std::process::Command::new(host_path);
+    cmd.arg("--install");
+    if let Some(id) = ext_id {
+        cmd.args(["--extension-id", &id]);
+    }
+    match cmd.output() {
+        Ok(out) if out.status.success() => "Native messaging host registered.".into(),
+        Ok(out) => format!(
+            "Install failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ),
+        Err(e) => format!("Failed to run installer: {e}"),
     }
 }
