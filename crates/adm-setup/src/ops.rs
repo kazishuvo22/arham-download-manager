@@ -35,6 +35,35 @@ pub fn default_install_dir() -> PathBuf {
     PathBuf::from("ArhamDownloadManager")
 }
 
+/// Waits up to `timeout_ms` for a running process to exit so locked executables can be replaced.
+pub fn wait_for_pid_exit(pid: u32, timeout_ms: u32) {
+    #[cfg(windows)]
+    {
+        if pid == 0 {
+            return;
+        }
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        extern "system" {
+            fn OpenProcess(access: u32, inherit_handle: i32, process_id: u32) -> isize;
+            fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
+            fn CloseHandle(handle: isize) -> i32;
+        }
+        // Safety: `OpenProcess` returns 0 on failure; valid handles are waited on and closed once.
+        unsafe {
+            let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+            if handle != 0 {
+                WaitForSingleObject(handle, timeout_ms);
+                CloseHandle(handle);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (pid, timeout_ms);
+    }
+}
+
 pub fn install_all(opts: InstallOptions, exe_path: PathBuf, tx: Sender<ProgressMsg>) {
     #[cfg(windows)]
     {

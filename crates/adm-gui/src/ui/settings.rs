@@ -30,7 +30,9 @@ pub struct SettingsDialog {
     pub confirm_remove: bool,
     pub remove_delete_file: bool,
     pub prompt_on_incoming_link: bool,
+    pub auto_check_updates: bool,
     pub show_extension_prompt: bool,
+    pub update_check_status: Option<String>,
     pub appearance: AppearanceSettings,
     pub original_appearance: AppearanceSettings,
     pub chrome_ext_id: String,
@@ -57,7 +59,9 @@ impl SettingsDialog {
             confirm_remove: prefs.confirm_remove,
             remove_delete_file: prefs.remove_delete_file,
             prompt_on_incoming_link: prefs.prompt_on_incoming_link,
+            auto_check_updates: prefs.auto_check_updates,
             show_extension_prompt: !prefs.dismiss_extension_prompt,
+            update_check_status: None,
             original_appearance: appearance.clone(),
             appearance,
             chrome_ext_id: String::new(),
@@ -80,6 +84,7 @@ impl SettingsDialog {
         self.confirm_remove = prefs.confirm_remove;
         self.remove_delete_file = prefs.remove_delete_file;
         self.prompt_on_incoming_link = prefs.prompt_on_incoming_link;
+        self.auto_check_updates = prefs.auto_check_updates;
         self.show_extension_prompt = !prefs.dismiss_extension_prompt;
         let appearance = prefs.appearance.sanitized();
         self.original_appearance = appearance.clone();
@@ -99,6 +104,7 @@ pub struct SavedSettings {
     pub confirm_remove: bool,
     pub remove_delete_file: bool,
     pub prompt_on_incoming_link: bool,
+    pub auto_check_updates: bool,
     pub dismiss_extension_prompt: bool,
     pub appearance: AppearanceSettings,
 }
@@ -111,6 +117,7 @@ pub enum SettingsAction {
     ResetDefaults,
     InstallNativeHost(Option<String>),
     OpenExtensionSetup,
+    CheckForUpdates,
     CopyUrl(String),
 }
 
@@ -240,6 +247,10 @@ pub fn show_settings(
                     ui.checkbox(
                         &mut dlg.prompt_on_incoming_link,
                         "Show Start Download popup when a link is attached",
+                    );
+                    ui.checkbox(
+                        &mut dlg.auto_check_updates,
+                        "Automatically check for updates on startup",
                     );
                     ui.checkbox(
                         &mut dlg.show_extension_prompt,
@@ -529,6 +540,19 @@ pub fn show_settings(
 
                             ui.add_space(10.0);
                             ui.separator();
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("Check for Updates").clicked() {
+                                    dlg.update_check_status = Some("Checking for updates...".into());
+                                    action = Some(SettingsAction::CheckForUpdates);
+                                }
+                                if let Some(ref st) = dlg.update_check_status {
+                                    ui.label(RichText::new(st).small().color(pal.text_muted));
+                                }
+                            });
+
+                            ui.add_space(10.0);
+                            ui.separator();
                             ui.add_space(6.0);
                             ui.label(
                                 RichText::new("Apache License 2.0 (LICENSE & NOTICE)")
@@ -576,6 +600,7 @@ pub fn show_settings(
                                 confirm_remove: dlg.confirm_remove,
                                 remove_delete_file: dlg.remove_delete_file,
                                 prompt_on_incoming_link: dlg.prompt_on_incoming_link,
+                                auto_check_updates: dlg.auto_check_updates,
                                 dismiss_extension_prompt: !dlg.show_extension_prompt,
                                 appearance,
                             }));

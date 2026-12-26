@@ -10,8 +10,9 @@ use adm_core::browser::{
 };
 use adm_core::probe::extract_filename;
 use adm_core::{
-    default_ipc_endpoint_path, probe_url, DownloadConfig, DownloadEngine, DownloadManager,
-    FileCategory, IncomingDownload, IpcServer,
+    apply_downloaded_update, check_for_update, default_ipc_endpoint_path,
+    download_and_verify_update, probe_url, ApplyOutcome, DownloadConfig, DownloadEngine,
+    DownloadManager, FileCategory, IncomingDownload, IpcServer, ReleaseUpdate,
 };
 use eframe::egui;
 use tokio::runtime::Runtime;
@@ -25,7 +26,7 @@ use crate::ui::dashboard::{self, RowAction};
 use crate::ui::dialogs::{
     self, AddUrlAction, AddUrlDialog, BatchDialog, CompletePopupAction, CompletedNotification,
     ExtensionSetupAction, ExtensionSetupDialog, IncomingDownloadAction, IncomingDownloadPrompt,
-    RemoveConfirmAction, RemoveConfirmDialog,
+    RemoveConfirmAction, RemoveConfirmDialog, UpdateDialog, UpdateDialogAction, UpdateDialogState,
 };
 use crate::ui::format::{open_containing_folder, open_file};
 use crate::ui::inspector::{self, InspectorAction};
@@ -41,6 +42,16 @@ pub enum StatusFilter {
     Paused,
     Completed,
     Failed,
+}
+
+type UpdateCheckMsg = (bool, Result<Option<ReleaseUpdate>, String>);
+
+enum UpdateDownloadMsg {
+    Progress { downloaded: u64, total: u64 },
+    Verifying,
+    Applying,
+    Applied(ApplyOutcome),
+    Failed(String),
 }
 
 /// Main native desktop application state.
@@ -69,6 +80,11 @@ pub struct AdmApp {
     pub remove_delete_file: bool,
     pub prompt_on_incoming_link: bool,
     prompt_on_incoming_flag: Arc<AtomicBool>,
+    pub auto_check_updates: bool,
+    pub skipped_update_version: Option<String>,
+    pub update_dialog: UpdateDialog,
+    update_check_rx: Option<mpsc::Receiver<UpdateCheckMsg>>,
+    update_progress_rx: Option<mpsc::Receiver<UpdateDownloadMsg>>,
     pub status_toast: Option<String>,
     pub inspector_speed_input: String,
     pub clipboard: ClipboardWatcher,
@@ -122,6 +138,8 @@ impl AdmApp {
             confirm_remove: prefs.confirm_remove,
             remove_delete_file: prefs.remove_delete_file,
             prompt_on_incoming_link,
+            auto_check_updates: prefs.auto_check_updates,
+            skipped_update_version: prefs.skipped_update_version.clone(),
             appearance: appearance.clone(),
         };
         let (ipc_notify_tx, ipc_notify_rx) = tokio_mpsc::unbounded_channel();
@@ -189,6 +207,11 @@ impl AdmApp {
             remove_delete_file: prefs.remove_delete_file,
             prompt_on_incoming_link,
             prompt_on_incoming_flag,
+            auto_check_updates: prefs.auto_check_updates,
+            skipped_update_version: prefs.skipped_update_version,
+            update_dialog: UpdateDialog::default(),
+            update_check_rx: None,
+            update_progress_rx: None,
             status_toast: None,
             inspector_speed_input: "0".into(),
             clipboard: ClipboardWatcher::new(prefs.clipboard_watch),
@@ -217,7 +240,65 @@ impl AdmApp {
             );
         }
 
+        if app.auto_check_updates {
+            app.start_update_check(false);
+        }
+
         app
+    }
+
+    fn start_update_check(&mut self, is_manual: bool) {
+        if self.update_check_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.update_check_rx = Some(rx);
+        self.rt.spawn(async move {
+            let result = check_for_update().await;
+            let _ = tx.send((is_manual, result));
+        });
+    }
+
+    fn start_update_download(&mut self, update: ReleaseUpdate) {
+        let total = update.asset_size;
+        self.update_dialog.state = UpdateDialogState::Downloading {
+            downloaded: 0,
+            total,
+            status: "Downloading update package...".into(),
+        };
+        let (tx, rx) = mpsc::channel();
+        self.update_progress_rx = Some(rx);
+        let update_dir = std::env::temp_dir().join("arham-download-manager-update");
+        let current_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("adm-gui.exe"));
+
+        self.rt.spawn(async move {
+            let tx_prog = tx.clone();
+            let dl_res = download_and_verify_update(&update, &update_dir, move |done, tot| {
+                let _ = tx_prog.send(UpdateDownloadMsg::Progress {
+                    downloaded: done,
+                    total: tot,
+                });
+            })
+            .await;
+
+            match dl_res {
+                Ok(path) => {
+                    let _ = tx.send(UpdateDownloadMsg::Verifying);
+                    let _ = tx.send(UpdateDownloadMsg::Applying);
+                    match apply_downloaded_update(&path, &current_exe) {
+                        Ok(outcome) => {
+                            let _ = tx.send(UpdateDownloadMsg::Applied(outcome));
+                        }
+                        Err(e) => {
+                            let _ = tx.send(UpdateDownloadMsg::Failed(e));
+                        }
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(UpdateDownloadMsg::Failed(e));
+                }
+            }
+        });
     }
 
     fn queue_incoming_link(&mut self, incoming: IncomingDownload, source_label: &str) {
@@ -267,6 +348,8 @@ impl AdmApp {
             confirm_remove: self.confirm_remove,
             remove_delete_file: self.remove_delete_file,
             prompt_on_incoming_link: self.prompt_on_incoming_link,
+            auto_check_updates: self.auto_check_updates,
+            skipped_update_version: self.skipped_update_version.clone(),
             appearance: self.appearance.sanitized(),
         }
     }
@@ -834,6 +917,7 @@ impl eframe::App for AdmApp {
                     self.prompt_on_incoming_link = saved.prompt_on_incoming_link;
                     self.prompt_on_incoming_flag
                         .store(saved.prompt_on_incoming_link, Ordering::Relaxed);
+                    self.auto_check_updates = saved.auto_check_updates;
                     self.dismiss_extension_prompt = saved.dismiss_extension_prompt;
                     self.appearance = saved.appearance.sanitized();
                     self.theme_mode = self.appearance.theme_mode;
@@ -861,6 +945,8 @@ impl eframe::App for AdmApp {
                     self.prompt_on_incoming_link = defaults.prompt_on_incoming_link;
                     self.prompt_on_incoming_flag
                         .store(defaults.prompt_on_incoming_link, Ordering::Relaxed);
+                    self.auto_check_updates = defaults.auto_check_updates;
+                    self.skipped_update_version = defaults.skipped_update_version;
                     self.appearance = defaults.appearance.sanitized();
                     self.theme_mode = self.appearance.theme_mode;
                     apply_theme(ctx, &self.appearance);
@@ -877,6 +963,9 @@ impl eframe::App for AdmApp {
                     self.extension_dialog.extension_dir = locate_extension_dir();
                     self.extension_dialog.last_scan = Instant::now();
                     self.extension_dialog.open = true;
+                }
+                SettingsAction::CheckForUpdates => {
+                    self.start_update_check(true);
                 }
                 SettingsAction::CopyUrl(url) => {
                     self.copy_to_clipboard(&url);
@@ -1051,12 +1140,143 @@ impl eframe::App for AdmApp {
             }
         }
 
+        // Poll background update check result.
+        let check_done = self
+            .update_check_rx
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok());
+        if let Some((is_manual, result)) = check_done {
+            self.update_check_rx = None;
+            match result {
+                Ok(Some(update)) => {
+                    let is_skipped = self.skipped_update_version.as_deref()
+                        == Some(update.latest_version.as_str());
+                    if is_manual || !is_skipped {
+                        self.settings_dialog.update_check_status =
+                            Some(format!("Update available: v{}", update.latest_version));
+                        self.update_dialog.show_release(update);
+                        if let Some(ref tray) = self.tray {
+                            tray.restore_window();
+                        }
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                }
+                Ok(None) => {
+                    if is_manual {
+                        self.settings_dialog.update_check_status =
+                            Some(format!("You are up to date (v{}).", adm_core::VERSION));
+                    }
+                }
+                Err(e) => {
+                    if is_manual {
+                        self.settings_dialog.update_check_status =
+                            Some(format!("Update check failed: {e}"));
+                    }
+                }
+            }
+        }
+
+        // Poll active update download / verification / apply progress.
+        let mut restart_for_update = false;
+        let mut finish_update_rx = false;
+        if let Some(ref rx) = self.update_progress_rx {
+            while let Ok(msg) = rx.try_recv() {
+                match msg {
+                    UpdateDownloadMsg::Progress { downloaded, total } => {
+                        self.update_dialog.state = UpdateDialogState::Downloading {
+                            downloaded,
+                            total,
+                            status: "Downloading update package...".into(),
+                        };
+                    }
+                    UpdateDownloadMsg::Verifying => {
+                        if let UpdateDialogState::Downloading {
+                            downloaded, total, ..
+                        } = self.update_dialog.state
+                        {
+                            self.update_dialog.state = UpdateDialogState::Downloading {
+                                downloaded,
+                                total,
+                                status: "Verifying SHA-256 checksum...".into(),
+                            };
+                        }
+                    }
+                    UpdateDownloadMsg::Applying => {
+                        if let UpdateDialogState::Downloading {
+                            downloaded, total, ..
+                        } = self.update_dialog.state
+                        {
+                            self.update_dialog.state = UpdateDialogState::Downloading {
+                                downloaded,
+                                total,
+                                status: "Installing update & restarting...".into(),
+                            };
+                        }
+                    }
+                    UpdateDownloadMsg::Applied(ApplyOutcome::RestartRequired) => {
+                        finish_update_rx = true;
+                        restart_for_update = true;
+                    }
+                    UpdateDownloadMsg::Applied(ApplyOutcome::OpenedInstaller(path)) => {
+                        finish_update_rx = true;
+                        self.update_dialog.state = UpdateDialogState::InstalledNotice(format!(
+                            "Update verified and opened: {}",
+                            path.display()
+                        ));
+                    }
+                    UpdateDownloadMsg::Failed(err) => {
+                        finish_update_rx = true;
+                        self.update_dialog.state = UpdateDialogState::Error(err);
+                    }
+                }
+            }
+        }
+        if finish_update_rx {
+            self.update_progress_rx = None;
+        }
+        if restart_for_update {
+            self.quitting = true;
+            self.manager.pause_all();
+            self.tray = None;
+            self.ipc_server = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            ctx.request_repaint();
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(350));
+                std::process::exit(0);
+            });
+            return;
+        }
+
+        if let Some(upd_action) = dialogs::show_update_dialog(ctx, &mut self.update_dialog, pal) {
+            match upd_action {
+                UpdateDialogAction::StartUpdate => {
+                    if let Some(update) = self.update_dialog.update.clone() {
+                        self.start_update_download(update);
+                    }
+                }
+                UpdateDialogAction::RemindLater => {}
+                UpdateDialogAction::SkipVersion(ver) => {
+                    self.skipped_update_version = Some(ver);
+                    self.persist_prefs();
+                }
+                UpdateDialogAction::OpenReleasePage(url) => {
+                    open_file(std::path::Path::new(&url));
+                }
+            }
+        }
+
         let incoming_probing = self.incoming_popups.front().is_some_and(|p| p.probing);
-        let interval = if active_count > 0 || self.add_dialog.probing || incoming_probing {
-            Duration::from_millis(66)
-        } else {
-            Duration::from_millis(250)
-        };
+        let updating = self.update_progress_rx.is_some() || self.update_check_rx.is_some();
+        let interval =
+            if active_count > 0 || self.add_dialog.probing || incoming_probing || updating {
+                Duration::from_millis(66)
+            } else {
+                Duration::from_millis(250)
+            };
         ctx.request_repaint_after(interval);
     }
 

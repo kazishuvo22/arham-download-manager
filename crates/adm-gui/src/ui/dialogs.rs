@@ -4,7 +4,7 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use adm_core::browser::BrowserStatus;
-use adm_core::{DownloadConfig, ProbeResult};
+use adm_core::{DownloadConfig, ProbeResult, ReleaseUpdate};
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
 
 use crate::theme::{input_margin, Palette};
@@ -1198,6 +1198,263 @@ pub fn show_incoming_download(
 
     if !keep_open && action.is_none() {
         action = Some(IncomingDownloadAction::Cancel);
+    }
+
+    action
+}
+
+/// Live state for the automatic updater modal dialog.
+#[derive(Debug, Clone)]
+pub enum UpdateDialogState {
+    Idle,
+    Downloading {
+        downloaded: u64,
+        total: u64,
+        status: String,
+    },
+    Error(String),
+    InstalledNotice(String),
+}
+
+/// State for the New Version Available update popup.
+pub struct UpdateDialog {
+    pub open: bool,
+    pub update: Option<ReleaseUpdate>,
+    pub state: UpdateDialogState,
+}
+
+impl Default for UpdateDialog {
+    fn default() -> Self {
+        Self {
+            open: false,
+            update: None,
+            state: UpdateDialogState::Idle,
+        }
+    }
+}
+
+impl UpdateDialog {
+    pub fn show_release(&mut self, update: ReleaseUpdate) {
+        self.update = Some(update);
+        self.state = UpdateDialogState::Idle;
+        self.open = true;
+    }
+}
+
+/// Action emitted by the Update Available modal dialog.
+pub enum UpdateDialogAction {
+    StartUpdate,
+    RemindLater,
+    SkipVersion(String),
+    OpenReleasePage(String),
+}
+
+pub fn show_update_dialog(
+    ctx: &egui::Context,
+    dlg: &mut UpdateDialog,
+    pal: Palette,
+) -> Option<UpdateDialogAction> {
+    if !dlg.open {
+        return None;
+    }
+    let Some(update) = dlg.update.clone() else {
+        dlg.open = false;
+        return None;
+    };
+
+    let mut action = None;
+    let mut keep_open = dlg.open;
+    let is_downloading = matches!(dlg.state, UpdateDialogState::Downloading { .. });
+    let screen = ctx.screen_rect().size();
+
+    egui::Window::new("New Version Available")
+        .id(egui::Id::new("adm_update_available_popup"))
+        .open(&mut keep_open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .default_width(500.0)
+        .max_size(screen - egui::Vec2::splat(24.0))
+        .show(ctx, |ui| {
+            egui::ScrollArea::both()
+                .id_salt("update_dialog_body_scroll")
+                .max_height((screen.y - 170.0).max(150.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Frame::NONE
+                        .fill(pal.surface_alt)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(10)
+                        .inner_margin(egui::Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let (badge, _) = ui.allocate_exact_size(
+                                    egui::Vec2::splat(40.0),
+                                    egui::Sense::hover(),
+                                );
+                                paint_icon(ui.painter(), badge, IconKind::Logo, pal.accent);
+                                ui.add_space(10.0);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(&update.release_name)
+                                            .strong()
+                                            .color(pal.text_primary),
+                                    );
+                                    let size_txt = if update.asset_size > 0 {
+                                        format!("  |  {}", format_bytes(update.asset_size))
+                                    } else {
+                                        String::new()
+                                    };
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "v{}  →  v{}{size_txt}",
+                                            update.current_version, update.latest_version
+                                        ))
+                                        .small()
+                                        .strong()
+                                        .color(pal.accent),
+                                    );
+                                });
+                            });
+                        });
+
+                    if !update.release_notes.trim().is_empty() {
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new("WHAT'S NEW")
+                                .small()
+                                .strong()
+                                .color(pal.text_muted),
+                        );
+                        ui.add_space(4.0);
+                        egui::Frame::NONE
+                            .fill(pal.surface_alt)
+                            .stroke(Stroke::new(1.0_f32, pal.border))
+                            .corner_radius(8)
+                            .inner_margin(egui::Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                egui::ScrollArea::vertical()
+                                    .id_salt("update_notes_scroll")
+                                    .max_height(170.0)
+                                    .show(ui, |ui| {
+                                        ui.label(
+                                            RichText::new(update.release_notes.trim())
+                                                .small()
+                                                .color(pal.text_primary),
+                                        );
+                                    });
+                            });
+                    }
+
+                    match &dlg.state {
+                        UpdateDialogState::Idle => {}
+                        UpdateDialogState::Downloading {
+                            downloaded,
+                            total,
+                            status,
+                        } => {
+                            ui.add_space(12.0);
+                            let pct = if *total > 0 {
+                                (*downloaded as f32 / *total as f32).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let text_color = if pct >= 0.45 {
+                                Color32::WHITE
+                            } else {
+                                pal.text_primary
+                            };
+                            let bar_label = if *total > 0 {
+                                format!(
+                                    "{:.0}%  ({} / {})",
+                                    pct * 100.0,
+                                    format_bytes(*downloaded),
+                                    format_bytes(*total)
+                                )
+                            } else {
+                                format_bytes(*downloaded)
+                            };
+                            ui.add(
+                                egui::ProgressBar::new(pct)
+                                    .desired_width(ui.available_width())
+                                    .corner_radius(CornerRadius::same(6))
+                                    .fill(pal.accent)
+                                    .text(RichText::new(bar_label).color(text_color)),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(status).small().color(pal.text_muted));
+                        }
+                        UpdateDialogState::Error(err) => {
+                            ui.add_space(10.0);
+                            ui.label(RichText::new(err).small().color(pal.failed_seg));
+                        }
+                        UpdateDialogState::InstalledNotice(msg) => {
+                            ui.add_space(10.0);
+                            ui.label(RichText::new(msg).small().color(pal.completed_seg));
+                        }
+                    }
+                });
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.horizontal(|ui| match &dlg.state {
+                UpdateDialogState::Downloading { .. } => {
+                    ui.label(
+                        RichText::new("Please wait while the update installs...")
+                            .small()
+                            .color(pal.text_muted),
+                    );
+                }
+                UpdateDialogState::InstalledNotice(_) => {
+                    if primary_icon_button(ui, IconKind::Check, "Close", true, pal).clicked() {
+                        dlg.open = false;
+                        action = Some(UpdateDialogAction::RemindLater);
+                    }
+                }
+                UpdateDialogState::Error(_) => {
+                    if primary_icon_button(ui, IconKind::Download, "Retry", true, pal).clicked() {
+                        action = Some(UpdateDialogAction::StartUpdate);
+                    }
+                    if ui.button("Open Release Page").clicked() {
+                        action = Some(UpdateDialogAction::OpenReleasePage(update.html_url.clone()));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Close").clicked() {
+                            dlg.open = false;
+                            action = Some(UpdateDialogAction::RemindLater);
+                        }
+                    });
+                }
+                UpdateDialogState::Idle => {
+                    if primary_icon_button(ui, IconKind::Download, "Update Now", true, pal)
+                        .clicked()
+                    {
+                        action = Some(UpdateDialogAction::StartUpdate);
+                    }
+                    if ui.button("Remind Me Later").clicked() {
+                        dlg.open = false;
+                        action = Some(UpdateDialogAction::RemindLater);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Skip This Version").clicked() {
+                            dlg.open = false;
+                            action = Some(UpdateDialogAction::SkipVersion(
+                                update.latest_version.clone(),
+                            ));
+                        }
+                    });
+                }
+            });
+        });
+
+    if !keep_open && !is_downloading && dlg.open {
+        dlg.open = false;
+        if action.is_none() {
+            action = Some(UpdateDialogAction::RemindLater);
+        }
     }
 
     action

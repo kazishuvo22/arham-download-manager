@@ -34,6 +34,7 @@ A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded
   - **Button Padding:** Horizontal (`6–26 px`) & Vertical (`3–16 px`) sliders + quick presets (`Compact`, `Comfortable`, `Spacious`)
 - Reliable system tray (`Show Window`, `Pause All`, `Resume All`, `Quit`) powered by immediate OS-callback handlers that execute cleanly even when the main window is hidden.
 - Opt-in clipboard URL watcher and a **Start Download** confirmation popup (**Start Download**, **Download Later**, or **Cancel**) whenever a link is attached from a browser extension, clipboard, or command line.
+- Built-in automatic updater that checks GitHub Releases on startup (or via **Settings → About → Check for Updates**), displays a **New Version Available** notice popup, downloads and SHA-256-verifies the release asset, and installs/relaunches automatically.
 
 ### Browser Integration
 - Zero-dependency Manifest V3 extension (`browser-extension/`) for **Chrome, Edge, Brave, and Firefox**.

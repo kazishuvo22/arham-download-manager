@@ -642,16 +642,24 @@ fn main() -> eframe::Result<()> {
         .find(|w| w[0] == "--dir")
         .map(|w| PathBuf::from(&w[1]));
     let silent = args.iter().any(|a| a == "--silent");
+    let relaunch = args.iter().any(|a| a == "--relaunch");
+    let wait_pid = args
+        .windows(2)
+        .find(|w| w[0] == "--wait-pid")
+        .and_then(|w| w[1].parse::<u32>().ok());
 
     if silent {
         let dir = custom_dir.unwrap_or_else(default_install_dir);
+        if let Some(pid) = wait_pid {
+            ops::wait_for_pid_exit(pid, 15_000);
+        }
         let (tx, rx) = mpsc::channel();
         if uninstall_mode {
-            uninstall_all(dir, tx);
+            uninstall_all(dir.clone(), tx);
         } else {
             let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("adm-setup.exe"));
             let opts = InstallOptions {
-                install_dir: dir,
+                install_dir: dir.clone(),
                 create_desktop_shortcut: false,
                 create_start_menu_shortcut: false,
                 add_to_path: false,
@@ -664,6 +672,9 @@ fn main() -> eframe::Result<()> {
                 std::process::exit(1);
             }
             if matches!(msg, ProgressMsg::Done { .. }) {
+                if !uninstall_mode && relaunch {
+                    launch_app(&dir);
+                }
                 return Ok(());
             }
         }
