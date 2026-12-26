@@ -5,6 +5,18 @@ All notable changes to **Arham Download Manager** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-26
+
+### Added
+- **Running-service detection & confirmation in installer/uninstaller (`adm-setup`):** Detects active `adm-gui.exe`, `adm-native-host.exe`, and `adm.exe` processes before installing or uninstalling, displays a **Confirmation Required** screen listing each running service and PID (**Yes, Stop & Continue** / **No, Stop Setup** / **Back**), stops lingering services during silent auto-updates, and retries file creation briefly on Windows sharing violations (`os error 32`).
+- **Edge Add-ons Store packaging target:** Added `--target edge` and `--output` options plus manifest validation to `packaging/extension/package-extension.py`, automatically stripping Firefox-only `browser_specific_settings` from `edge` and `chromium` `.zip` archives.
+- **Microsoft Edge Add-ons Publish API v1.1 client:** Added zero-dependency modular publisher under `packaging/extension/publish/` (`edge.py`, `env_util.py`, `test_edge.py`), `.env.example`, and dedicated guide `docs/publishing/edge.md`.
+- **Privacy Policy, Screenshots & Store Assets:** Added `PRIVACY.md`, desktop screenshot gallery in `README.md` (`assets/screenshots/`), and deterministic Edge Add-ons Store promotional/screenshot generator (`packaging/store/generate-edge-store-assets.ps1` -> `assets/store/edge/`).
+
+### Fixed
+- Suppressed console window flashes (`CREATE_NO_WINDOW`) for background Windows installer and uninstaller helper commands.
+- Excluded `*.zip`, `.env` / `.env.*` (keeping `.env.example`), and Python bytecode (`__pycache__/`, `*.py[cod]`) in `.gitignore`.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

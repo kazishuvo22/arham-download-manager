@@ -1,38 +1,36 @@
-# Arham Download Manager v0.2.0
+# Arham Download Manager v0.3.0
 
 A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded download manager built in pure Rust — with zero Electron, WebView2, or OpenSSL overhead.
 
-## What's New in v0.2.0
+## What's New in v0.3.0
 
-- **Start Download Confirmation Popup**
-  - Whenever a download link is attached (from a browser extension, clipboard watcher, or CLI URL argument), a centered **Start Download** popup opens with **Start Download**, **Download Later** (saves to queue as `Paused`), and **Cancel** / **Cancel All**.
-  - Preserves browser `Referer`, `Cookie`, and `User-Agent` headers, performs async preflight file probing, and automatically wakes the window from the Windows system tray.
-  - Also adds **Download Later** to the manual **Add URL** dialog and a toggle in **Settings → General**.
-- **Automatic Software Updater**
-  - Checks GitHub Releases automatically on startup (configurable in **Settings → General**) or manually via **Settings → About → Check for Updates**.
-  - Displays a **New Version Available** notice popup with release notes, **Update Now**, **Remind Me Later**, and **Skip This Version**.
-  - Streams the matching OS/architecture release asset with a live progress bar, verifies its SHA-256 digest against `SHA256SUMS.txt`, and on Windows silently updates in place and relaunches cleanly.
-- **Cleaner Workspace**
-  - Removed the built-in 16 MiB localhost demo download from the GUI toolbar and empty state.
-- **Dynamic Windows PE Metadata**
-  - `adm-gui.exe` and `adm-setup.exe` now embed version metadata directly from `Cargo.toml`.
+- **Safer Installer & Uninstaller (`adm-setup`)**
+  - Detects running Arham Download Manager services (`adm-gui.exe`, `adm-native-host.exe`, `adm.exe`) before installing or uninstalling.
+  - Prompts clearly with **Yes, Stop & Continue**, **No, Stop Setup**, and **Back** so existing services are closed only with your approval, eliminating `os error 32` file-lock failures.
+  - Also adds sharing-violation retry during extraction, silent process cleanup for automatic updates, and `CREATE_NO_WINDOW` to prevent background console window flashes.
+- **Microsoft Edge Add-ons Packaging & Publish API v1.1**
+  - Added `python packaging/extension/package-extension.py --target edge` with manifest validation and automatic stripping of Firefox-only `browser_specific_settings` for Chromium/Edge archives.
+  - Added a modular, zero-dependency Edge Publish API v1.1 uploader (`packaging/extension/publish/edge.py`), `.env.example`, and standalone guide (`docs/publishing/edge.md`).
+- **Privacy Policy, Screenshots & Store Assets**
+  - Added `PRIVACY.md` for the browser extension and desktop application.
+  - Added desktop screenshot gallery in `README.md` (`assets/screenshots/`) and deterministic Microsoft Edge Add-ons Store promotional/screenshot assets (`assets/store/edge/`).
 
 ## Downloads
 
 | Platform | Artifact |
 | :--- | :--- |
-| **Windows x64 (Recommended)** | `ArhamDownloadManager-0.2.0-Setup.exe` |
-| **Windows x64 (Portable)** | `arham-download-manager-0.2.0-windows-x64.zip` |
-| **macOS Apple Silicon (`arm64`)** | `arham-download-manager-0.2.0-macos-arm64.dmg` / `.tar.gz` |
-| **macOS Intel (`x64`)** | `arham-download-manager-0.2.0-macos-x64.dmg` / `.tar.gz` |
-| **Linux x64** | `arham-download-manager-0.2.0-linux-x64.deb` / `.tar.gz` |
+| **Windows x64 (Recommended)** | `ArhamDownloadManager-0.3.0-Setup.exe` |
+| **Windows x64 (Portable)** | `arham-download-manager-0.3.0-windows-x64.zip` |
+| **macOS Apple Silicon (`arm64`)** | `arham-download-manager-0.3.0-macos-arm64.dmg` / `.tar.gz` |
+| **macOS Intel (`x64`)** | `arham-download-manager-0.3.0-macos-x64.dmg` / `.tar.gz` |
+| **Linux x64** | `arham-download-manager-0.3.0-linux-x64.deb` / `.tar.gz` |
 | **Browser Extension** | Chrome/Edge/Brave `.zip` & Firefox `.xpi` |
 | **Checksums** | `SHA256SUMS.txt` |
 
 ## Verification
 
 - Verify downloaded artifacts against `SHA256SUMS.txt` attached to this release.
-- Automated workspace verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), and **56/56** unit & integration tests passing.
+- Automated verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), **58/58** Rust workspace tests passing, and **7/7** Edge publisher tests passing.
 
 ## License & Author
 
