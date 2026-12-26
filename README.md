@@ -50,8 +50,8 @@ A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded
 ## Installation
 
 ### Windows
-- **Graphical Installer (Recommended):** Run `dist/ArhamDownloadManager-0.1.0-Setup.exe` (self-extracting `adm-setup` wizard). Supports custom install directory, Start Menu & Desktop shortcuts, adding `adm.exe` to user `PATH`, registering the browser native host, and clean uninstallation via Windows **Installed Apps**.
-- **Portable Bundle:** Extract `dist/arham-download-manager-0.1.0-windows-x64.zip` and optionally run `install.ps1` / `uninstall.ps1`.
+- **Graphical Installer (Recommended):** Run `dist/ArhamDownloadManager-0.2.0-Setup.exe` (self-extracting `adm-setup` wizard). Supports custom install directory, Start Menu & Desktop shortcuts, adding `adm.exe` to user `PATH`, registering the browser native host, and clean uninstallation via Windows **Installed Apps**.
+- **Portable Bundle:** Extract `dist/arham-download-manager-0.2.0-windows-x64.zip` and optionally run `install.ps1` / `uninstall.ps1`.
 - **Optional MSI / Inno Setup:** Packaging templates are included at `packaging/windows/arham-download-manager.wxs` (WiX v4) and `packaging/windows/arham-download-manager.iss` (Inno Setup 6).
 
 ### macOS

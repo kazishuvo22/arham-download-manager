@@ -5,6 +5,19 @@ All notable changes to **Arham Download Manager** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-26
+
+### Added
+- **Start Download confirmation popup:** Whenever a link is attached from a browser extension (IPC), clipboard watcher, or CLI URL argument, a centered popup prompts with **Start Download**, **Download Later** (saves to queue as `Paused` via `DownloadManager::enqueue_paused`), and **Cancel** / **Cancel All**. Preserves browser `Referer`, `Cookie`, and `User-Agent` headers and auto-wakes the window from the Windows system tray.
+- **Download Later & prompt toggle:** Added a **Download Later** button to the manual **Add URL** dialog and a **Show Start Download popup when a link is attached** checkbox in **Settings → General**.
+- **Automatic software updater (`adm-core::updater`, `adm-gui`, `adm-setup`):** Checks GitHub Releases on startup (configurable) or manually via **Settings → About → Check for Updates**, shows a **New Version Available** notice popup (`Update Now`, `Remind Me Later`, `Skip This Version`), streams the matching OS/architecture asset with live progress, verifies its SHA-256 checksum against `SHA256SUMS.txt`, and supports silent in-place Windows updates with automatic relaunch (`--wait-pid` / `--relaunch`).
+
+### Changed
+- Windows PE `VERSIONINFO` metadata in `adm-gui.exe` and `adm-setup.exe` is now derived automatically from the workspace version in `Cargo.toml`.
+
+### Removed
+- Removed the built-in 16 MiB localhost demo download from the GUI toolbar and empty state.
+
 ## [0.1.0] - 2026-12-26
 
 ### Added

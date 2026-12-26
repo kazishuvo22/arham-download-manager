@@ -5,6 +5,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=../../assets/adm.ico");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=CARGO_PKG_VERSION");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -36,11 +37,16 @@ fn main() {
         .trim_start_matches(r"\\?\")
         .replace('\\', "\\\\");
 
+    let ver = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
+    let ver_major = env::var("CARGO_PKG_VERSION_MAJOR").unwrap_or_else(|_| "0".into());
+    let ver_minor = env::var("CARGO_PKG_VERSION_MINOR").unwrap_or_else(|_| "0".into());
+    let ver_patch = env::var("CARGO_PKG_VERSION_PATCH").unwrap_or_else(|_| "0".into());
+
     let rc_content = format!(
         r#"1 ICON "{ico_str}"
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION {ver_major},{ver_minor},{ver_patch},0
+PRODUCTVERSION {ver_major},{ver_minor},{ver_patch},0
 FILEFLAGSMASK 0x3fL
 FILEOS 0x40004L
 FILETYPE 0x1L
@@ -51,12 +57,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Kamruzzman Shuvo\0"
       VALUE "FileDescription", "Arham Download Manager\0"
-      VALUE "FileVersion", "0.1.0\0"
+      VALUE "FileVersion", "{ver}\0"
       VALUE "InternalName", "adm-gui\0"
       VALUE "LegalCopyright", "Copyright (c) 2026 Kamruzzman Shuvo\0"
       VALUE "OriginalFilename", "adm-gui.exe\0"
       VALUE "ProductName", "Arham Download Manager\0"
-      VALUE "ProductVersion", "0.1.0\0"
+      VALUE "ProductVersion", "{ver}\0"
     END
   END
   BLOCK "VarFileInfo"
