@@ -71,6 +71,27 @@ fn sanitize_relative_path(raw: &str) -> Result<PathBuf, String> {
     Ok(out)
 }
 
+/// Retries file creation briefly on sharing violations (`ERROR_SHARING_VIOLATION` / 32)
+/// so freshly terminated Windows executables have time to release their file handles.
+fn create_file_with_retry(target: &Path) -> std::io::Result<File> {
+    let mut attempts = 0usize;
+    loop {
+        match File::create(target) {
+            Ok(file) => return Ok(file),
+            Err(err) => {
+                let retryable = err.kind() == std::io::ErrorKind::PermissionDenied
+                    || err.raw_os_error() == Some(32);
+                if retryable && attempts < 15 {
+                    attempts += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+    }
+}
+
 /// Extracts a gzip-compressed `ADMSETP1` bundle into `dest_dir`.
 ///
 /// Format inside gzip stream:
@@ -121,7 +142,7 @@ pub fn extract_bundle(
                 .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
         }
 
-        let mut out_file = File::create(&target)
+        let mut out_file = create_file_with_retry(&target)
             .map_err(|e| format!("Failed to create {}: {e}", target.display()))?;
         let mut reader = (&mut dec).take(data_len);
         let written = std::io::copy(&mut reader, &mut out_file)

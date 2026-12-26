@@ -23,6 +23,8 @@ SetupIconFile=..\..\assets\adm.ico
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+CloseApplications=yes
+CloseApplicationsFilter=*.exe
 
 [Files]
 Source: "..\..\target\release\adm-gui.exe"; DestDir: "{app}"; Flags: ignoreversion

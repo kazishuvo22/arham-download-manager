@@ -6,10 +6,22 @@ use std::fs::File;
 #[cfg(windows)]
 use std::io::{Read, Write};
 #[cfg(windows)]
+use std::os::windows::process::CommandExt;
+#[cfg(windows)]
 use std::process::Command;
 
 #[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[cfg(windows)]
 use crate::bundle::{extract_bundle, read_sfx_payload};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunningService {
+    pub pid: u32,
+    pub exe_name: String,
+    pub display_name: &'static str,
+}
 
 #[derive(Debug, Clone)]
 pub struct InstallOptions {
@@ -18,6 +30,169 @@ pub struct InstallOptions {
     pub create_start_menu_shortcut: bool,
     pub add_to_path: bool,
     pub register_native_host: bool,
+    pub stop_running_services: bool,
+}
+
+pub fn classify_service_name(exe_name: &str) -> Option<&'static str> {
+    if exe_name.eq_ignore_ascii_case("adm-gui.exe") {
+        Some("Arham Download Manager")
+    } else if exe_name.eq_ignore_ascii_case("adm-native-host.exe") {
+        Some("Browser Native Messaging Host")
+    } else if exe_name.eq_ignore_ascii_case("adm.exe") {
+        Some("Arham CLI")
+    } else {
+        None
+    }
+}
+
+pub fn detect_running_services() -> Vec<RunningService> {
+    #[cfg(windows)]
+    {
+        const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+        const INVALID_HANDLE_VALUE: isize = -1;
+        const MAX_PATH: usize = 260;
+
+        #[repr(C)]
+        struct ProcessEntry32W {
+            dw_size: u32,
+            cnt_usage: u32,
+            th32_process_id: u32,
+            th32_default_heap_id: usize,
+            th32_module_id: u32,
+            cnt_threads: u32,
+            th32_parent_process_id: u32,
+            pc_pri_class_base: i32,
+            dw_flags: u32,
+            sz_exe_file: [u16; MAX_PATH],
+        }
+
+        extern "system" {
+            fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> isize;
+            fn Process32FirstW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+            fn Process32NextW(h_snapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+            fn CloseHandle(h_object: isize) -> i32;
+        }
+
+        let self_pid = std::process::id();
+        let mut found = Vec::new();
+
+        // Safety: `CreateToolhelp32Snapshot` returns `INVALID_HANDLE_VALUE` on failure.
+        // When valid, `ProcessEntry32W.dw_size` is initialized before iteration and the handle
+        // is closed exactly once before returning.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE || snapshot == 0 {
+                return found;
+            }
+
+            let mut entry: ProcessEntry32W = std::mem::zeroed();
+            entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+
+            if Process32FirstW(snapshot, &mut entry) != 0 {
+                loop {
+                    if entry.th32_process_id != self_pid {
+                        let len = entry
+                            .sz_exe_file
+                            .iter()
+                            .position(|&c| c == 0)
+                            .unwrap_or(entry.sz_exe_file.len());
+                        let exe_name = String::from_utf16_lossy(&entry.sz_exe_file[..len]);
+                        if let Some(display_name) = classify_service_name(&exe_name) {
+                            found.push(RunningService {
+                                pid: entry.th32_process_id,
+                                exe_name,
+                                display_name,
+                            });
+                        }
+                    }
+
+                    entry.sz_exe_file = [0; MAX_PATH];
+                    if Process32NextW(snapshot, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+
+            CloseHandle(snapshot);
+        }
+
+        found.sort_by(|a, b| {
+            a.exe_name
+                .to_ascii_lowercase()
+                .cmp(&b.exe_name.to_ascii_lowercase())
+                .then_with(|| a.pid.cmp(&b.pid))
+        });
+        found
+    }
+
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+pub fn stop_running_services() -> Result<usize, String> {
+    #[cfg(windows)]
+    {
+        const PROCESS_TERMINATE: u32 = 0x0001;
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+
+        extern "system" {
+            fn OpenProcess(access: u32, inherit_handle: i32, process_id: u32) -> isize;
+            fn TerminateProcess(process: isize, exit_code: u32) -> i32;
+            fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
+            fn CloseHandle(handle: isize) -> i32;
+        }
+
+        let services = detect_running_services();
+        if services.is_empty() {
+            return Ok(0);
+        }
+
+        let mut stopped = 0usize;
+        for svc in &services {
+            // Safety: `OpenProcess` returns 0 on failure; valid handles are terminated,
+            // waited on, and closed exactly once.
+            unsafe {
+                let handle = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, svc.pid);
+                if handle != 0 {
+                    if TerminateProcess(handle, 0) != 0 {
+                        WaitForSingleObject(handle, 5_000);
+                        stopped += 1;
+                    }
+                    CloseHandle(handle);
+                }
+            }
+        }
+
+        let mut remaining = detect_running_services();
+        for _ in 0..15 {
+            if remaining.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            remaining = detect_running_services();
+        }
+
+        if !remaining.is_empty() {
+            let list = remaining
+                .iter()
+                .map(|s| format!("{} (PID {})", s.exe_name, s.pid))
+                .collect::<Vec<_>>()
+                .join(", ");
+            return Err(format!(
+                "Could not stop running service(s): {list}. Please close them manually (or run Setup as Administrator) and try again."
+            ));
+        }
+
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        Ok(stopped)
+    }
+
+    #[cfg(not(windows))]
+    {
+        Ok(0)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +242,17 @@ pub fn wait_for_pid_exit(pid: u32, timeout_ms: u32) {
 pub fn install_all(opts: InstallOptions, exe_path: PathBuf, tx: Sender<ProgressMsg>) {
     #[cfg(windows)]
     {
+        if opts.stop_running_services {
+            let _ = tx.send(ProgressMsg::Status {
+                label: "Stopping running Arham Download Manager services...".into(),
+                fraction: 0.03,
+            });
+            if let Err(e) = stop_running_services() {
+                let _ = tx.send(ProgressMsg::Error(e));
+                return;
+            }
+        }
+
         let _ = tx.send(ProgressMsg::Status {
             label: "Reading installer package...".into(),
             fraction: 0.05,
@@ -154,6 +340,7 @@ pub fn install_all(opts: InstallOptions, exe_path: PathBuf, tx: Sender<ProgressM
             let ext_dir = opts.install_dir.join("browser-extension");
             if host.exists() {
                 let _ = Command::new(host)
+                    .creation_flags(CREATE_NO_WINDOW)
                     .args([
                         "--setup-browsers",
                         "--extension-dir",
@@ -177,16 +364,30 @@ pub fn install_all(opts: InstallOptions, exe_path: PathBuf, tx: Sender<ProgressM
     }
 }
 
-pub fn uninstall_all(install_dir: PathBuf, tx: Sender<ProgressMsg>) {
+pub fn uninstall_all(install_dir: PathBuf, stop_services: bool, tx: Sender<ProgressMsg>) {
     #[cfg(windows)]
     {
+        if stop_services {
+            let _ = tx.send(ProgressMsg::Status {
+                label: "Stopping running Arham Download Manager services...".into(),
+                fraction: 0.08,
+            });
+            if let Err(e) = stop_running_services() {
+                let _ = tx.send(ProgressMsg::Error(e));
+                return;
+            }
+        }
+
         let _ = tx.send(ProgressMsg::Status {
             label: "Removing browser native host registration...".into(),
             fraction: 0.20,
         });
         let host = install_dir.join("adm-native-host.exe");
         if host.exists() {
-            let _ = Command::new(host).arg("--uninstall").status();
+            let _ = Command::new(host)
+                .creation_flags(CREATE_NO_WINDOW)
+                .arg("--uninstall")
+                .status();
         }
 
         let _ = tx.send(ProgressMsg::Status {
@@ -222,6 +423,7 @@ pub fn uninstall_all(install_dir: PathBuf, tx: Sender<ProgressMsg>) {
             fraction: 0.75,
         });
         let _ = Command::new("reg")
+            .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "delete",
                 r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\ArhamDownloadManager",
@@ -248,6 +450,7 @@ pub fn uninstall_all(install_dir: PathBuf, tx: Sender<ProgressMsg>) {
         // Deferred self-removal of uninstall.exe and the empty install directory.
         let dir_str = install_dir.to_string_lossy().replace('"', "");
         let _ = Command::new("cmd")
+            .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "/C",
                 &format!("ping 127.0.0.1 -n 2 >NUL & rmdir /S /Q \"{dir_str}\""),
@@ -261,7 +464,7 @@ pub fn uninstall_all(install_dir: PathBuf, tx: Sender<ProgressMsg>) {
 
     #[cfg(not(windows))]
     {
-        let _ = install_dir;
+        let _ = (install_dir, stop_services);
         let _ = tx.send(ProgressMsg::Error(
             "Graphical uninstaller is supported on Windows.".into(),
         ));
@@ -314,6 +517,7 @@ fn create_shortcut(lnk_path: &Path, target: &Path, work_dir: &Path) {
         escape(target),
     );
     let _ = Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .status();
 }
@@ -342,6 +546,7 @@ fn update_user_path(install_dir: &Path, add: bool) {
         )
     };
     let _ = Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .status();
 }
@@ -373,7 +578,40 @@ fn register_uninstall_entry(
 
     for (name, reg_type, val) in entries {
         let _ = Command::new("reg")
+            .creation_flags(CREATE_NO_WINDOW)
             .args(["add", key, "/v", name, "/t", reg_type, "/d", val, "/f"])
             .status();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_service_name_matches_known_binaries_case_insensitively() {
+        assert_eq!(
+            classify_service_name("adm-gui.exe"),
+            Some("Arham Download Manager")
+        );
+        assert_eq!(
+            classify_service_name("ADM-GUI.EXE"),
+            Some("Arham Download Manager")
+        );
+        assert_eq!(
+            classify_service_name("adm-native-host.exe"),
+            Some("Browser Native Messaging Host")
+        );
+        assert_eq!(classify_service_name("ADM.EXE"), Some("Arham CLI"));
+        assert_eq!(classify_service_name("adm-setup.exe"), None);
+        assert_eq!(classify_service_name("uninstall.exe"), None);
+        assert_eq!(classify_service_name("explorer.exe"), None);
+    }
+
+    #[test]
+    fn detect_running_services_never_includes_current_process() {
+        let self_pid = std::process::id();
+        let services = detect_running_services();
+        assert!(services.iter().all(|s| s.pid != self_pid));
     }
 }

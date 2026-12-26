@@ -12,13 +12,15 @@ use std::time::Duration;
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Shape, Stroke, Vec2};
 
 use crate::ops::{
-    default_install_dir, install_all, launch_app, uninstall_all, InstallOptions, ProgressMsg,
+    default_install_dir, detect_running_services, install_all, launch_app, uninstall_all,
+    InstallOptions, ProgressMsg, RunningService,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WizardPage {
     Welcome,
     UninstallConfirm,
+    ConfirmStopServices,
     Working,
     Done,
     Failed,
@@ -33,6 +35,7 @@ struct SetupApp {
     add_to_path: bool,
     register_native_host: bool,
     launch_after: bool,
+    running_services: Vec<RunningService>,
     status_label: String,
     progress: f32,
     error_message: Option<String>,
@@ -60,6 +63,7 @@ impl SetupApp {
             add_to_path: true,
             register_native_host: true,
             launch_after: true,
+            running_services: Vec::new(),
             status_label: if uninstall_mode {
                 "Ready to uninstall.".into()
             } else {
@@ -71,13 +75,34 @@ impl SetupApp {
         }
     }
 
-    fn start_install(&mut self) {
+    fn try_begin_install(&mut self) {
+        let services = detect_running_services();
+        if !services.is_empty() {
+            self.running_services = services;
+            self.page = WizardPage::ConfirmStopServices;
+        } else {
+            self.start_install(false);
+        }
+    }
+
+    fn try_begin_uninstall(&mut self) {
+        let services = detect_running_services();
+        if !services.is_empty() {
+            self.running_services = services;
+            self.page = WizardPage::ConfirmStopServices;
+        } else {
+            self.start_uninstall(false);
+        }
+    }
+
+    fn start_install(&mut self, stop_services: bool) {
         let opts = InstallOptions {
             install_dir: PathBuf::from(self.install_dir.trim()),
             create_desktop_shortcut: self.desktop_shortcut,
             create_start_menu_shortcut: self.start_menu_shortcut,
             add_to_path: self.add_to_path,
             register_native_host: self.register_native_host,
+            stop_running_services: stop_services,
         };
         let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("adm-setup.exe"));
         let (tx, rx) = mpsc::channel();
@@ -88,14 +113,14 @@ impl SetupApp {
         std::thread::spawn(move || install_all(opts, exe_path, tx));
     }
 
-    fn start_uninstall(&mut self) {
+    fn start_uninstall(&mut self, stop_services: bool) {
         let dir = PathBuf::from(self.install_dir.trim());
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         self.page = WizardPage::Working;
         self.progress = 0.05;
         self.status_label = "Starting uninstallation...".into();
-        std::thread::spawn(move || uninstall_all(dir, tx));
+        std::thread::spawn(move || uninstall_all(dir, stop_services, tx));
     }
 }
 
@@ -175,6 +200,7 @@ impl eframe::App for SetupApp {
                     let step_text = match self.page {
                         WizardPage::Welcome => "Step 1 of 3 — Configure",
                         WizardPage::UninstallConfirm => "Confirm Removal",
+                        WizardPage::ConfirmStopServices => "Confirmation Required",
                         WizardPage::Working => "Step 2 of 3 — Working...",
                         WizardPage::Done => "Step 3 of 3 — Complete",
                         WizardPage::Failed => "Error",
@@ -192,7 +218,7 @@ impl eframe::App for SetupApp {
                                 .stroke(Stroke::NONE)
                                 .min_size(Vec2::new(104.0, 32.0));
                                 if ui.add(btn).clicked() {
-                                    self.start_install();
+                                    self.try_begin_install();
                                 }
                                 if ui
                                     .add(
@@ -211,7 +237,7 @@ impl eframe::App for SetupApp {
                                 .stroke(Stroke::NONE)
                                 .min_size(Vec2::new(104.0, 32.0));
                                 if ui.add(btn).clicked() {
-                                    self.start_uninstall();
+                                    self.try_begin_uninstall();
                                 }
                                 if ui
                                     .add(
@@ -220,6 +246,43 @@ impl eframe::App for SetupApp {
                                     .clicked()
                                 {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                            }
+                            WizardPage::ConfirmStopServices => {
+                                let warn_accent = Color32::from_rgb(245, 158, 11);
+                                let btn = egui::Button::new(
+                                    RichText::new("Yes, Stop & Continue")
+                                        .strong()
+                                        .color(accent_text),
+                                )
+                                .fill(warn_accent)
+                                .stroke(Stroke::NONE)
+                                .min_size(Vec2::new(152.0, 32.0));
+                                if ui.add(btn).clicked() {
+                                    if self.uninstall_mode {
+                                        self.start_uninstall(true);
+                                    } else {
+                                        self.start_install(true);
+                                    }
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new("No, Stop Setup")
+                                            .min_size(Vec2::new(112.0, 32.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                                if ui
+                                    .add(egui::Button::new("Back").min_size(Vec2::new(68.0, 32.0)))
+                                    .clicked()
+                                {
+                                    self.page = if self.uninstall_mode {
+                                        WizardPage::UninstallConfirm
+                                    } else {
+                                        WizardPage::Welcome
+                                    };
                                 }
                             }
                             WizardPage::Working => {
@@ -249,6 +312,20 @@ impl eframe::App for SetupApp {
                                     .clicked()
                                 {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                                let retry = egui::Button::new(
+                                    RichText::new("Try Again").strong().color(accent_text),
+                                )
+                                .fill(accent)
+                                .stroke(Stroke::NONE)
+                                .min_size(Vec2::new(96.0, 32.0));
+                                if ui.add(retry).clicked() {
+                                    self.error_message = None;
+                                    self.page = if self.uninstall_mode {
+                                        WizardPage::UninstallConfirm
+                                    } else {
+                                        WizardPage::Welcome
+                                    };
                                 }
                             }
                         },
@@ -339,6 +416,62 @@ impl eframe::App for SetupApp {
                     ui.add_space(6.0);
                     ui.label(
                         RichText::new("Your downloaded files will NOT be deleted.").color(accent),
+                    );
+                }
+                WizardPage::ConfirmStopServices => {
+                    let action_verb = if self.uninstall_mode {
+                        "uninstalling"
+                    } else {
+                        "installing"
+                    };
+                    ui.label(
+                        RichText::new("Arham Download Manager is Running")
+                            .size(17.0)
+                            .strong()
+                            .color(Color32::from_rgb(245, 158, 11)),
+                    );
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "All existing Arham Download Manager services must be stopped before {action_verb}. Do you want to stop the running services below and continue?"
+                        ))
+                        .color(Color32::from_rgb(226, 232, 240)),
+                    );
+                    ui.add_space(12.0);
+                    egui::Frame::NONE
+                        .fill(card)
+                        .stroke(Stroke::new(1.0_f32, border))
+                        .corner_radius(10)
+                        .inner_margin(12.0)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("RUNNING SERVICES")
+                                    .small()
+                                    .strong()
+                                    .color(muted),
+                            );
+                            ui.add_space(4.0);
+                            egui::ScrollArea::vertical()
+                                .max_height(115.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for svc in &self.running_services {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "• {} ({})  —  PID {}",
+                                                svc.display_name, svc.exe_name, svc.pid
+                                            ))
+                                            .color(Color32::from_rgb(241, 245, 249)),
+                                        );
+                                    }
+                                });
+                        });
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new("Active downloads will be safely paused and can be resumed after reopening Arham Download Manager.")
+                            .small()
+                            .color(muted),
                     );
                 }
                 WizardPage::Working => {
@@ -655,7 +788,7 @@ fn main() -> eframe::Result<()> {
         }
         let (tx, rx) = mpsc::channel();
         if uninstall_mode {
-            uninstall_all(dir.clone(), tx);
+            uninstall_all(dir.clone(), true, tx);
         } else {
             let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("adm-setup.exe"));
             let opts = InstallOptions {
@@ -664,6 +797,7 @@ fn main() -> eframe::Result<()> {
                 create_start_menu_shortcut: false,
                 add_to_path: false,
                 register_native_host: false,
+                stop_running_services: true,
             };
             install_all(opts, exe, tx);
         }
