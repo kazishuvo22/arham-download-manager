@@ -51,6 +51,7 @@ pub struct GuiPrefs {
     pub global_speed_limit_bps: u64,
     pub clipboard_watch: bool,
     pub minimize_to_tray: bool,
+    pub dismiss_extension_prompt: bool,
     pub appearance: AppearanceSettings,
 }
 
@@ -63,6 +64,7 @@ impl Default for GuiPrefs {
             global_speed_limit_bps: 0,
             clipboard_watch: false,
             minimize_to_tray: true,
+            dismiss_extension_prompt: false,
             appearance: AppearanceSettings::default(),
         }
     }
@@ -147,6 +149,7 @@ mod tests {
             global_speed_limit_bps: 5 * 1024 * 1024,
             clipboard_watch: true,
             minimize_to_tray: false,
+            dismiss_extension_prompt: false,
             appearance: AppearanceSettings {
                 theme_mode: ThemeMode::Light,
                 font_size: 15.5,

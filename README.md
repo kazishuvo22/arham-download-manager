@@ -33,6 +33,8 @@ A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded
 
 ### Browser Integration
 - Zero-dependency Manifest V3 extension (`browser-extension/`) for **Chrome, Edge, Brave, and Firefox**.
+- Automatic browser detection & Extension ID discovery (`adm-core::browser`): on install (`Setup.exe`) and app launch, `adm-native-host --setup-browsers` syncs all detected Chromium Extension IDs into the native host manifest and automatically registers the bundled `arham-download-manager.xpi` for Firefox.
+- If any installed browser is missing the extension, `adm-gui` opens a guided **Add Browser Extension** assistant on startup (also accessible anytime from **Settings → Browser**) with 1-click browser launch, folder open, path copy, and live auto-detection.
 - Communicates through the ultra-lean pure-`std` native messaging host (`adm-native-host`) over an authenticated `127.0.0.1` loopback IPC bridge (256-bit token in `ipc_endpoint.json`, restricted to `0600` on Unix).
 - Hands off downloads with cookies, `Referer`, and `User-Agent`, supports right-click link capture, and passively detects HLS/media streams (`.m3u8`, `.mpd`, `.mp4`, `.webm`). If `adm-gui` is closed, `adm-native-host` attempts to launch it automatically; if unavailable, the browser keeps its own download.
 

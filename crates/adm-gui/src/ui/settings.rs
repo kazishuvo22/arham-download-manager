@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use adm_core::browser::BrowserStatus;
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, Vec2};
 
 use crate::prefs::AppearanceSettings;
@@ -82,6 +83,7 @@ pub enum SettingsAction {
     Save(SavedSettings),
     Cancel(AppearanceSettings),
     InstallNativeHost(Option<String>),
+    OpenExtensionSetup,
     CopyUrl(String),
 }
 
@@ -89,6 +91,7 @@ pub fn show_settings(
     ctx: &egui::Context,
     dlg: &mut SettingsDialog,
     ipc_port: Option<u16>,
+    browsers: &[BrowserStatus],
     pal: Palette,
 ) -> Option<SettingsAction> {
     if !dlg.open {
@@ -335,15 +338,44 @@ pub fn show_settings(
                         );
                     });
                     ui.add_space(6.0);
-                    if ui.button("Install Native Host").clicked() {
-                        let ext = dlg.chrome_ext_id.trim();
-                        action = Some(SettingsAction::InstallNativeHost(
-                            (!ext.is_empty()).then(|| ext.to_string()),
-                        ));
-                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Install Native Host").clicked() {
+                            let ext = dlg.chrome_ext_id.trim();
+                            action = Some(SettingsAction::InstallNativeHost(
+                                (!ext.is_empty()).then(|| ext.to_string()),
+                            ));
+                        }
+                        if ui.button("Open Extension Setup Wizard...").clicked() {
+                            action = Some(SettingsAction::OpenExtensionSetup);
+                        }
+                    });
                     if let Some(ref status) = dlg.native_host_status {
                         ui.add_space(4.0);
                         ui.label(RichText::new(status).small().color(pal.accent));
+                    }
+
+                    let installed_browsers: Vec<&BrowserStatus> =
+                        browsers.iter().filter(|b| b.installed).collect();
+                    if !installed_browsers.is_empty() {
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new("DETECTED BROWSERS")
+                                .small()
+                                .strong()
+                                .color(pal.text_muted),
+                        );
+                        ui.add_space(4.0);
+                        for st in installed_browsers {
+                            ui.horizontal(|ui| {
+                                ui.label(st.browser.label());
+                                let (badge, color) = if st.extension_installed {
+                                    ("Installed", pal.completed_seg)
+                                } else {
+                                    ("Not Installed", pal.retrying_seg)
+                                };
+                                ui.label(RichText::new(badge).small().strong().color(color));
+                            });
+                        }
                     }
                 }
 

@@ -1,11 +1,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::time::Instant;
 
+use adm_core::browser::BrowserStatus;
 use adm_core::{DownloadConfig, ProbeResult};
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
 
 use crate::theme::Palette;
 use crate::ui::format::{format_bytes, parse_rate};
+use crate::ui::icons::{icon_button, primary_icon_button, IconKind};
 
 /// State for the Add Single URL modal dialog.
 pub struct AddUrlDialog {
@@ -311,4 +314,239 @@ pub fn show_batch(
         dlg.open = false;
     }
     result
+}
+
+/// State for the guided Browser Extension setup assistant modal.
+pub struct ExtensionSetupDialog {
+    pub open: bool,
+    pub browsers: Vec<BrowserStatus>,
+    pub extension_dir: Option<PathBuf>,
+    pub status_message: Option<String>,
+    pub last_scan: Instant,
+}
+
+impl ExtensionSetupDialog {
+    pub fn new(browsers: Vec<BrowserStatus>, extension_dir: Option<PathBuf>) -> Self {
+        Self {
+            open: false,
+            browsers,
+            extension_dir,
+            status_message: None,
+            last_scan: Instant::now(),
+        }
+    }
+
+    pub fn missing_count(&self) -> usize {
+        self.browsers
+            .iter()
+            .filter(|b| b.installed && !b.extension_installed)
+            .count()
+    }
+}
+
+/// Action emitted by the Browser Extension setup assistant modal.
+pub enum ExtensionSetupAction {
+    AddToBrowser(BrowserStatus),
+    OpenExtensionFolder(PathBuf),
+    CopyExtensionPath(String),
+    RescanAndSync,
+    DismissForever,
+}
+
+pub fn show_extension_setup(
+    ctx: &egui::Context,
+    dlg: &mut ExtensionSetupDialog,
+    pal: Palette,
+) -> Option<ExtensionSetupAction> {
+    if !dlg.open {
+        return None;
+    }
+
+    let mut action = None;
+    let mut keep_open = dlg.open;
+
+    egui::Window::new("Add Browser Extension")
+        .open(&mut keep_open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(520.0)
+        .show(ctx, |ui| {
+            ui.label(
+                RichText::new(
+                    "Install the Arham Download Manager extension in your browsers for automatic download interception and media/HLS capture.",
+                )
+                .color(pal.text_muted),
+            );
+            ui.add_space(10.0);
+
+            let detected: Vec<BrowserStatus> = dlg
+                .browsers
+                .iter()
+                .filter(|b| b.installed)
+                .cloned()
+                .collect();
+
+            if detected.is_empty() {
+                ui.label(
+                    RichText::new("No supported browsers (Chrome, Edge, Brave, Firefox) were detected.")
+                        .color(pal.text_muted),
+                );
+            } else {
+                for st in &detected {
+                    egui::Frame::NONE
+                        .fill(pal.surface_alt)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(st.browser.label())
+                                            .strong()
+                                            .color(pal.text_primary),
+                                    );
+                                    if st.extension_installed {
+                                        let id_hint = st
+                                            .detected_extension_id
+                                            .as_deref()
+                                            .map(|id| {
+                                                if id.len() > 16 {
+                                                    format!("Installed ({}...)", &id[..12])
+                                                } else {
+                                                    format!("Installed ({id})")
+                                                }
+                                            })
+                                            .unwrap_or_else(|| "Installed".into());
+                                        ui.label(
+                                            RichText::new(id_hint)
+                                                .small()
+                                                .color(pal.completed_seg),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            RichText::new("Not Installed")
+                                                .small()
+                                                .color(pal.retrying_seg),
+                                        );
+                                    }
+                                });
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if st.extension_installed {
+                                            let pill = egui::Frame::NONE
+                                                .fill(Color32::from_rgba_unmultiplied(
+                                                    pal.completed_seg.r(),
+                                                    pal.completed_seg.g(),
+                                                    pal.completed_seg.b(),
+                                                    36,
+                                                ))
+                                                .corner_radius(CornerRadius::same(12))
+                                                .inner_margin(egui::Margin::symmetric(10, 4));
+                                            pill.show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new("Ready")
+                                                        .small()
+                                                        .strong()
+                                                        .color(pal.completed_seg),
+                                                );
+                                            });
+                                        } else {
+                                            let label =
+                                                format!("Add to {}", st.browser.short_name());
+                                            if primary_icon_button(
+                                                ui,
+                                                IconKind::Plus,
+                                                &label,
+                                                true,
+                                                pal,
+                                            )
+                                            .clicked()
+                                            {
+                                                action = Some(ExtensionSetupAction::AddToBrowser(
+                                                    st.clone(),
+                                                ));
+                                            }
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    ui.add_space(6.0);
+                }
+
+                if dlg.missing_count() == 0 {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("All detected browsers have the extension installed!")
+                            .strong()
+                            .color(pal.completed_seg),
+                    );
+                }
+            }
+
+            if let Some(ref ext_dir) = dlg.extension_dir {
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("EXTENSION FOLDER")
+                        .small()
+                        .strong()
+                        .color(pal.text_muted),
+                );
+                let path_str = ext_dir.to_string_lossy().into_owned();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&path_str).small().color(pal.text_primary));
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if icon_button(ui, IconKind::Folder, "Open Folder", true, pal).clicked() {
+                        action = Some(ExtensionSetupAction::OpenExtensionFolder(ext_dir.clone()));
+                    }
+                    if icon_button(ui, IconKind::Copy, "Copy Path", true, pal).clicked() {
+                        action = Some(ExtensionSetupAction::CopyExtensionPath(path_str));
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        "Chrome/Edge/Brave: enable Developer mode -> click 'Load unpacked' -> select the opened folder. Arham auto-detects and connects immediately.",
+                    )
+                    .small()
+                    .color(pal.text_muted),
+                );
+            }
+
+            if let Some(ref msg) = dlg.status_message {
+                ui.add_space(6.0);
+                ui.label(RichText::new(msg).small().color(pal.accent));
+            }
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Re-scan").clicked() {
+                    action = Some(ExtensionSetupAction::RescanAndSync);
+                }
+                if ui.button("Remind Me Later").clicked() {
+                    dlg.open = false;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Don't Ask Again").clicked() {
+                        dlg.open = false;
+                        action = Some(ExtensionSetupAction::DismissForever);
+                    }
+                });
+            });
+        });
+
+    if !keep_open {
+        dlg.open = false;
+    }
+    action
 }

@@ -55,6 +55,7 @@ Copy-Item -Path (Join-Path $RepoRoot "NOTICE") -Destination $StageDir -Force
 Copy-Item -Path (Join-Path $RepoRoot "browser-extension") -Destination (Join-Path $StageDir "browser-extension") -Recurse -Force
 
 # Bundle a ready-to-register Firefox XPI inside browser-extension/ (excluding any existing .xpi).
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $ExtStage = Join-Path $StageDir "browser-extension"
 $XpiOut = Join-Path $ExtStage "arham-download-manager.xpi"

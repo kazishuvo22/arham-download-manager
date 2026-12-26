@@ -1,7 +1,11 @@
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use adm_core::browser::{
+    locate_extension_dir, open_browser_extensions_page, register_firefox_extension, scan_browsers,
+    BrowserKind,
+};
 use adm_core::{
     default_ipc_endpoint_path, probe_url, DownloadConfig, DownloadEngine, DownloadManager,
     FileCategory, IpcServer,
@@ -16,7 +20,9 @@ use crate::prefs::{AppearanceSettings, GuiPrefs};
 use crate::theme::{apply_theme, Palette, ThemeMode};
 use crate::tray::{TrayAction, TrayController};
 use crate::ui::dashboard::{self, RowAction};
-use crate::ui::dialogs::{self, AddUrlAction, AddUrlDialog, BatchDialog};
+use crate::ui::dialogs::{
+    self, AddUrlAction, AddUrlDialog, BatchDialog, ExtensionSetupAction, ExtensionSetupDialog,
+};
 use crate::ui::format::open_containing_folder;
 use crate::ui::inspector::{self, InspectorAction};
 use crate::ui::settings::{self, SettingsAction, SettingsDialog, SettingsTab};
@@ -47,6 +53,8 @@ pub struct AdmApp {
     pub add_dialog: AddUrlDialog,
     pub batch_dialog: BatchDialog,
     pub settings_dialog: SettingsDialog,
+    pub extension_dialog: ExtensionSetupDialog,
+    pub dismiss_extension_prompt: bool,
     pub status_toast: Option<String>,
     pub inspector_speed_input: String,
     pub clipboard: ClipboardWatcher,
@@ -92,6 +100,17 @@ impl AdmApp {
         )
         .ok();
 
+        let browsers = scan_browsers();
+        let ext_dir = locate_extension_dir();
+        let missing_any = browsers
+            .iter()
+            .any(|b| b.installed && !b.extension_installed);
+        let mut extension_dialog = ExtensionSetupDialog::new(browsers, ext_dir.clone());
+        if !prefs.dismiss_extension_prompt && missing_any {
+            extension_dialog.open = true;
+        }
+        sync_native_host_background(ext_dir);
+
         Self {
             rt,
             manager,
@@ -113,6 +132,8 @@ impl AdmApp {
                 minimize_to_tray,
                 appearance,
             ),
+            extension_dialog,
+            dismiss_extension_prompt: prefs.dismiss_extension_prompt,
             status_toast: None,
             inspector_speed_input: "0".into(),
             clipboard: ClipboardWatcher::new(prefs.clipboard_watch),
@@ -132,6 +153,7 @@ impl AdmApp {
             global_speed_limit_bps: self.manager.global_speed_limit(),
             clipboard_watch: self.clipboard.enabled,
             minimize_to_tray: self.minimize_to_tray,
+            dismiss_extension_prompt: self.dismiss_extension_prompt,
             appearance: self.appearance.sanitized(),
         };
         let _ = prefs.save();
@@ -469,9 +491,13 @@ impl eframe::App for AdmApp {
         }
 
         let ipc_port = self.ipc_server.as_ref().map(|s| s.port());
-        if let Some(settings_action) =
-            settings::show_settings(ctx, &mut self.settings_dialog, ipc_port, pal)
-        {
+        if let Some(settings_action) = settings::show_settings(
+            ctx,
+            &mut self.settings_dialog,
+            ipc_port,
+            &self.extension_dialog.browsers,
+            pal,
+        ) {
             match settings_action {
                 SettingsAction::PreviewAppearance(preview) => {
                     self.appearance = preview.sanitized();
@@ -500,8 +526,99 @@ impl eframe::App for AdmApp {
                 SettingsAction::InstallNativeHost(ext_id) => {
                     self.settings_dialog.native_host_status = Some(install_native_host_bin(ext_id));
                 }
+                SettingsAction::OpenExtensionSetup => {
+                    self.extension_dialog.browsers = scan_browsers();
+                    self.extension_dialog.extension_dir = locate_extension_dir();
+                    self.extension_dialog.last_scan = Instant::now();
+                    self.extension_dialog.open = true;
+                }
                 SettingsAction::CopyUrl(url) => {
                     self.copy_to_clipboard(&url);
+                }
+            }
+        }
+
+        // Auto-rescan installed browsers while the extension setup dialog is open.
+        if self.extension_dialog.open
+            && self.extension_dialog.last_scan.elapsed() >= Duration::from_millis(2500)
+        {
+            let prev_missing = self.extension_dialog.missing_count();
+            self.extension_dialog.browsers = scan_browsers();
+            self.extension_dialog.last_scan = Instant::now();
+            let now_missing = self.extension_dialog.missing_count();
+            if now_missing < prev_missing {
+                sync_native_host_background(self.extension_dialog.extension_dir.clone());
+                self.extension_dialog.status_message =
+                    Some("Detected newly installed extension and connected native host!".into());
+            }
+        }
+
+        if let Some(ext_action) =
+            dialogs::show_extension_setup(ctx, &mut self.extension_dialog, pal)
+        {
+            match ext_action {
+                ExtensionSetupAction::AddToBrowser(status) => {
+                    let ext_dir = self
+                        .extension_dialog
+                        .extension_dir
+                        .clone()
+                        .or_else(locate_extension_dir);
+                    if status.browser == BrowserKind::Firefox {
+                        if let Some(ref dir) = ext_dir {
+                            match register_firefox_extension(dir) {
+                                Ok(Some(xpi)) => {
+                                    self.extension_dialog.status_message = Some(format!(
+                                        "Registered Firefox extension ({}). Restart Firefox to enable.",
+                                        xpi.display()
+                                    ));
+                                    self.extension_dialog.browsers = scan_browsers();
+                                }
+                                Ok(None) => {
+                                    let _ = open_browser_extensions_page(&status);
+                                    open_containing_folder(dir);
+                                    self.copy_to_clipboard(&dir.to_string_lossy());
+                                    self.extension_dialog.status_message = Some(
+                                        "Opened Firefox Add-ons & copied extension folder path."
+                                            .into(),
+                                    );
+                                }
+                                Err(e) => {
+                                    self.extension_dialog.status_message = Some(e);
+                                }
+                            }
+                        } else {
+                            let _ = open_browser_extensions_page(&status);
+                        }
+                    } else {
+                        let _ = open_browser_extensions_page(&status);
+                        if let Some(ref dir) = ext_dir {
+                            open_containing_folder(dir);
+                            self.copy_to_clipboard(&dir.to_string_lossy());
+                        }
+                        self.extension_dialog.status_message = Some(format!(
+                            "Opened {}. Enable Developer mode -> Load unpacked -> select the opened folder.",
+                            status.browser.extensions_page_url()
+                        ));
+                    }
+                }
+                ExtensionSetupAction::OpenExtensionFolder(dir) => {
+                    open_containing_folder(&dir);
+                }
+                ExtensionSetupAction::CopyExtensionPath(path) => {
+                    self.copy_to_clipboard(&path);
+                    self.extension_dialog.status_message =
+                        Some("Copied extension folder path to clipboard.".into());
+                }
+                ExtensionSetupAction::RescanAndSync => {
+                    self.extension_dialog.browsers = scan_browsers();
+                    self.extension_dialog.last_scan = Instant::now();
+                    sync_native_host_background(self.extension_dialog.extension_dir.clone());
+                    self.extension_dialog.status_message =
+                        Some("Re-scanned browsers and synced native host.".into());
+                }
+                ExtensionSetupAction::DismissForever => {
+                    self.dismiss_extension_prompt = true;
+                    self.persist_prefs();
                 }
             }
         }
@@ -521,6 +638,29 @@ impl eframe::App for AdmApp {
     }
 }
 
+fn sync_native_host_background(ext_dir: Option<PathBuf>) {
+    std::thread::spawn(move || {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let host_name = if cfg!(windows) {
+            "adm-native-host.exe"
+        } else {
+            "adm-native-host"
+        };
+        let host_path = exe.with_file_name(host_name);
+        if !host_path.exists() {
+            return;
+        }
+        let mut cmd = std::process::Command::new(host_path);
+        cmd.arg("--setup-browsers");
+        if let Some(dir) = ext_dir {
+            cmd.args(["--extension-dir", &dir.to_string_lossy()]);
+        }
+        let _ = cmd.output();
+    });
+}
+
 fn install_native_host_bin(ext_id: Option<String>) -> String {
     let Ok(exe) = std::env::current_exe() else {
         return "Failed to resolve current executable path.".into();
@@ -535,7 +675,7 @@ fn install_native_host_bin(ext_id: Option<String>) -> String {
         return format!("Not found next to GUI: {}", host_path.display());
     }
     let mut cmd = std::process::Command::new(host_path);
-    cmd.arg("--install");
+    cmd.arg("--setup-browsers");
     if let Some(id) = ext_id {
         cmd.args(["--extension-id", &id]);
     }
