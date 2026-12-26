@@ -4,6 +4,7 @@ pub mod category;
 pub mod config;
 pub mod engine;
 pub mod error;
+pub mod hls;
 pub mod ipc;
 pub mod probe;
 pub mod queue;

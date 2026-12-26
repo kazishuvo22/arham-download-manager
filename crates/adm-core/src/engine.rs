@@ -8,6 +8,7 @@ use tokio::task::JoinSet;
 
 use crate::config::DownloadConfig;
 use crate::error::{AdmError, Result};
+use crate::hls::{download_hls, is_hls_url_or_type};
 use crate::probe::{build_header_map, probe_url};
 use crate::scheduler::SegmentCoordinator;
 use crate::state::{default_state_db_path, now_unix_secs, DownloadRecord, DownloadStatus, StateStore};
@@ -130,8 +131,16 @@ impl DownloadEngine {
         let client = Self::build_client(&config)?;
         let probe = probe_url(&client, url, &config.headers).await?;
 
+        let is_hls = is_hls_url_or_type(url, probe.content_type.as_deref())
+            || is_hls_url_or_type(&probe.final_url, probe.content_type.as_deref());
+
         let final_path = if output_path.is_dir() {
-            output_path.join(&probe.filename)
+            let mut fname = probe.filename.clone();
+            if is_hls && fname.to_ascii_lowercase().ends_with(".m3u8") {
+                let stem = &fname[..fname.len() - 5];
+                fname = format!("{stem}.ts");
+            }
+            output_path.join(fname)
         } else {
             output_path.to_path_buf()
         };
@@ -150,7 +159,7 @@ impl DownloadEngine {
             final_url: probe.final_url.clone(),
             file_path: final_path.to_string_lossy().into_owned(),
             temp_path: part_path.to_string_lossy().into_owned(),
-            total_size: probe.total_size,
+            total_size: if is_hls { None } else { probe.total_size },
             etag: probe.etag.clone(),
             last_modified: probe.last_modified.clone(),
             accept_ranges: probe.accept_ranges,
@@ -159,6 +168,20 @@ impl DownloadEngine {
             updated_at: now,
         };
         store.upsert_download(&record)?;
+
+        if is_hls {
+            return download_hls(
+                &client,
+                download_id,
+                &probe.final_url,
+                &final_path,
+                &config,
+                &store,
+                progress_tx,
+                control,
+            )
+            .await;
+        }
 
         let can_multithread = probe.accept_ranges
             && config.max_connections > 1
