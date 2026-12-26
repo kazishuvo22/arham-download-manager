@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Arham Download Manager
+Comment=Lightweight multi-threaded download manager
+Exec=adm-gui
+Icon=arham-download-manager
+Type=Application
+Categories=Network;FileTransfer;
+Terminal=false
+StartupWMClass=adm-gui
