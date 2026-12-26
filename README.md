@@ -1,6 +1,6 @@
 # Arham Download Manager
 
-A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded download manager inspired by Internet Download Manager (IDM), built in pure Rust.
+A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded download manager built in pure Rust.
 
 - **Lightweight:** Native release binaries (**5.10 MiB** CLI `adm.exe`, **8.47 MiB** GUI `adm-gui.exe`, **0.46 MiB** browser native messaging host `adm-native-host.exe`, **10.74 MiB** self-extracting graphical installer `Setup.exe`) with bundled SQLite and `rustls` — zero Electron, WebView2, or OpenSSL overhead.
 - **Super Fast:** Dynamic work-stealing HTTP Range segmentation (1–32 connections), keep-alive HTTP/1.1 connection reuse, zero-merge positional disk writes (`seek_write` on Windows, `write_at` on macOS/Linux), and concurrent HLS (`.m3u8`) segment downloading.
@@ -21,7 +21,7 @@ A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded
 ### Pure-Native Desktop App (`adm-gui`)
 - Modern `eframe`/`egui` desktop UI with custom painted vector icons and multi-resolution embedded app icon (`assets/adm.ico`, 16/32/48/256 px).
 - Main dashboard with status filters (`All`, `Active`, `Queued`, `Paused`, `Completed`, `Failed`), file categories (`Compressed`, `Documents`, `Music`, `Programs`, `Video`, `Other`), live search, and right-click context menu.
-- IDM-style live inspector featuring a proportional multi-segment progress bar, auto-scaled real-time throughput graph, per-segment table, and live per-download speed limiting.
+- Live transfer inspector featuring a proportional multi-segment progress bar, auto-scaled real-time throughput graph, per-segment table, and live per-download speed limiting.
 - Add URL dialog with async preflight probe (filename, size, `Accept-Ranges` badge) plus multi-line Batch Import.
 - Persistent tabbed **Settings** (`General` / `Appearance` / `Browser`) with live preview saved to `gui_settings.json`:
   - **Theme Mode:** Dark / Light
