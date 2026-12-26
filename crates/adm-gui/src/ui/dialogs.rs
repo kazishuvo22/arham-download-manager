@@ -8,7 +8,7 @@ use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
 
 use crate::theme::Palette;
 use crate::ui::format::{format_bytes, parse_rate};
-use crate::ui::icons::{icon_button, primary_icon_button, IconKind};
+use crate::ui::icons::{icon_button, paint_icon, primary_icon_button, IconKind};
 
 /// State for the Add Single URL modal dialog.
 pub struct AddUrlDialog {
@@ -548,5 +548,145 @@ pub fn show_extension_setup(
     if !keep_open {
         dlg.open = false;
     }
+    action
+}
+
+/// State for the Remove Download confirmation modal dialog.
+#[derive(Debug, Default)]
+pub struct RemoveConfirmDialog {
+    pub open: bool,
+    pub download_id: String,
+    pub filename: String,
+    pub file_path: PathBuf,
+    pub delete_from_disk: bool,
+    pub dont_ask_again: bool,
+}
+
+impl RemoveConfirmDialog {
+    pub fn open_for(
+        &mut self,
+        id: String,
+        filename: String,
+        file_path: PathBuf,
+        default_delete_from_disk: bool,
+    ) {
+        self.open = true;
+        self.download_id = id;
+        self.filename = filename;
+        self.file_path = file_path;
+        self.delete_from_disk = default_delete_from_disk;
+        self.dont_ask_again = false;
+    }
+}
+
+/// Action emitted by the Remove Download confirmation dialog.
+pub enum RemoveConfirmAction {
+    Confirm {
+        id: String,
+        delete_from_disk: bool,
+        dont_ask_again: bool,
+    },
+    Cancel,
+}
+
+pub fn show_remove_confirm(
+    ctx: &egui::Context,
+    dlg: &mut RemoveConfirmDialog,
+    pal: Palette,
+) -> Option<RemoveConfirmAction> {
+    if !dlg.open {
+        return None;
+    }
+
+    let mut action = None;
+    let mut keep_open = dlg.open;
+
+    egui::Window::new("Remove Download")
+        .open(&mut keep_open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(440.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let (icon_rect, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(26.0), egui::Sense::hover());
+                let icon_color = if dlg.delete_from_disk {
+                    pal.failed_seg
+                } else {
+                    pal.retrying_seg
+                };
+                paint_icon(ui.painter(), icon_rect, IconKind::Alert, icon_color);
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Remove \"{}\" from the download list?",
+                            dlg.filename
+                        ))
+                        .strong()
+                        .color(pal.text_primary),
+                    );
+                    if !dlg.file_path.as_os_str().is_empty() {
+                        ui.label(
+                            RichText::new(dlg.file_path.display().to_string())
+                                .small()
+                                .color(pal.text_muted),
+                        );
+                    }
+                });
+            });
+
+            ui.add_space(12.0);
+            ui.checkbox(
+                &mut dlg.delete_from_disk,
+                "Also delete downloaded file from disk",
+            );
+            if dlg.delete_from_disk {
+                ui.label(
+                    RichText::new(
+                        "The local file and any partial .admpart file will be permanently deleted.",
+                    )
+                    .small()
+                    .color(pal.failed_seg),
+                );
+            }
+            ui.add_space(4.0);
+            ui.checkbox(&mut dlg.dont_ask_again, "Don't ask me again");
+
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let confirm_label = if dlg.delete_from_disk {
+                    "Remove & Delete File"
+                } else {
+                    "Remove"
+                };
+                let confirm_btn =
+                    egui::Button::new(RichText::new(confirm_label).strong().color(Color32::WHITE))
+                        .fill(pal.failed_seg)
+                        .stroke(Stroke::NONE);
+                if ui.add(confirm_btn).clicked() {
+                    action = Some(RemoveConfirmAction::Confirm {
+                        id: dlg.download_id.clone(),
+                        delete_from_disk: dlg.delete_from_disk,
+                        dont_ask_again: dlg.dont_ask_again,
+                    });
+                    dlg.open = false;
+                }
+                if ui.button("Cancel").clicked() {
+                    action = Some(RemoveConfirmAction::Cancel);
+                    dlg.open = false;
+                }
+            });
+        });
+
+    if !keep_open && dlg.open {
+        dlg.open = false;
+        if action.is_none() {
+            action = Some(RemoveConfirmAction::Cancel);
+        }
+    }
+
     action
 }

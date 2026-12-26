@@ -52,6 +52,8 @@ pub struct GuiPrefs {
     pub clipboard_watch: bool,
     pub minimize_to_tray: bool,
     pub dismiss_extension_prompt: bool,
+    pub confirm_remove: bool,
+    pub remove_delete_file: bool,
     pub appearance: AppearanceSettings,
 }
 
@@ -65,6 +67,8 @@ impl Default for GuiPrefs {
             clipboard_watch: false,
             minimize_to_tray: true,
             dismiss_extension_prompt: false,
+            confirm_remove: true,
+            remove_delete_file: false,
             appearance: AppearanceSettings::default(),
         }
     }
@@ -77,6 +81,14 @@ pub fn default_prefs_path() -> PathBuf {
 }
 
 impl GuiPrefs {
+    /// Returns factory default preferences initialized with `download_dir`.
+    pub fn defaults_for(download_dir: PathBuf) -> Self {
+        Self {
+            download_dir,
+            ..Default::default()
+        }
+    }
+
     /// Loads persisted preferences if present and valid, otherwise returns defaults
     /// initialized with `default_dir`.
     pub fn load_or_default(default_dir: PathBuf) -> Self {
@@ -150,6 +162,8 @@ mod tests {
             clipboard_watch: true,
             minimize_to_tray: false,
             dismiss_extension_prompt: false,
+            confirm_remove: false,
+            remove_delete_file: true,
             appearance: AppearanceSettings {
                 theme_mode: ThemeMode::Light,
                 font_size: 15.5,
@@ -166,6 +180,15 @@ mod tests {
         assert_eq!(decoded.global_speed_limit_bps, 5 * 1024 * 1024);
         assert!(decoded.clipboard_watch);
         assert!(!decoded.minimize_to_tray);
+        assert!(!decoded.confirm_remove);
+        assert!(decoded.remove_delete_file);
         assert_eq!(decoded.appearance, original.appearance);
+    }
+
+    #[test]
+    fn prefs_missing_remove_fields_use_safe_defaults() {
+        let decoded: GuiPrefs = serde_json::from_str("{}").unwrap();
+        assert!(decoded.confirm_remove);
+        assert!(!decoded.remove_delete_file);
     }
 }

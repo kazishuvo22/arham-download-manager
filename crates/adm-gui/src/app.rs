@@ -22,6 +22,7 @@ use crate::tray::{TrayAction, TrayController};
 use crate::ui::dashboard::{self, RowAction};
 use crate::ui::dialogs::{
     self, AddUrlAction, AddUrlDialog, BatchDialog, ExtensionSetupAction, ExtensionSetupDialog,
+    RemoveConfirmAction, RemoveConfirmDialog,
 };
 use crate::ui::format::open_containing_folder;
 use crate::ui::inspector::{self, InspectorAction};
@@ -43,6 +44,7 @@ pub enum StatusFilter {
 pub struct AdmApp {
     pub rt: Runtime,
     pub manager: DownloadManager,
+    pub system_default_download_dir: PathBuf,
     pub default_download_dir: PathBuf,
     pub selected_id: Option<String>,
     pub status_filter: StatusFilter,
@@ -54,7 +56,10 @@ pub struct AdmApp {
     pub batch_dialog: BatchDialog,
     pub settings_dialog: SettingsDialog,
     pub extension_dialog: ExtensionSetupDialog,
+    pub remove_dialog: RemoveConfirmDialog,
     pub dismiss_extension_prompt: bool,
+    pub confirm_remove: bool,
+    pub remove_delete_file: bool,
     pub status_toast: Option<String>,
     pub inspector_speed_input: String,
     pub clipboard: ClipboardWatcher,
@@ -72,6 +77,7 @@ impl AdmApp {
         manager: DownloadManager,
         default_download_dir: PathBuf,
     ) -> Self {
+        let system_default_download_dir = default_download_dir.clone();
         let prefs = GuiPrefs::load_or_default(default_download_dir);
         let default_download_dir = prefs.download_dir.clone();
         let appearance = prefs.appearance.sanitized();
@@ -90,6 +96,18 @@ impl AdmApp {
             ipc_endpoint_path.clone(),
         );
         let minimize_to_tray = prefs.minimize_to_tray && tray.is_some();
+        let settings_prefs = GuiPrefs {
+            download_dir: default_download_dir.clone(),
+            default_connections: default_conns,
+            max_concurrent,
+            global_speed_limit_bps: global_limit,
+            clipboard_watch: prefs.clipboard_watch,
+            minimize_to_tray,
+            dismiss_extension_prompt: prefs.dismiss_extension_prompt,
+            confirm_remove: prefs.confirm_remove,
+            remove_delete_file: prefs.remove_delete_file,
+            appearance: appearance.clone(),
+        };
         let (ipc_notify_tx, ipc_notify_rx) = tokio_mpsc::unbounded_channel();
         let ipc_server = IpcServer::start(
             manager.clone(),
@@ -114,26 +132,22 @@ impl AdmApp {
         Self {
             rt,
             manager,
+            system_default_download_dir,
             default_download_dir: default_download_dir.clone(),
             selected_id: None,
             status_filter: StatusFilter::All,
             category_filter: FileCategory::All,
             search_query: String::new(),
             theme_mode,
-            appearance: appearance.clone(),
+            appearance,
             add_dialog: AddUrlDialog::new(default_download_dir.clone(), default_conns),
-            batch_dialog: BatchDialog::new(default_download_dir.clone(), default_conns),
-            settings_dialog: SettingsDialog::new(
-                default_download_dir,
-                default_conns,
-                max_concurrent,
-                global_limit,
-                prefs.clipboard_watch,
-                minimize_to_tray,
-                appearance,
-            ),
+            batch_dialog: BatchDialog::new(default_download_dir, default_conns),
+            settings_dialog: SettingsDialog::new(&settings_prefs),
             extension_dialog,
+            remove_dialog: RemoveConfirmDialog::default(),
             dismiss_extension_prompt: prefs.dismiss_extension_prompt,
+            confirm_remove: prefs.confirm_remove,
+            remove_delete_file: prefs.remove_delete_file,
             status_toast: None,
             inspector_speed_input: "0".into(),
             clipboard: ClipboardWatcher::new(prefs.clipboard_watch),
@@ -145,8 +159,8 @@ impl AdmApp {
         }
     }
 
-    fn persist_prefs(&self) {
-        let prefs = GuiPrefs {
+    fn current_prefs(&self) -> GuiPrefs {
+        GuiPrefs {
             download_dir: self.default_download_dir.clone(),
             default_connections: self.manager.default_connections(),
             max_concurrent: self.manager.max_concurrent(),
@@ -154,9 +168,47 @@ impl AdmApp {
             clipboard_watch: self.clipboard.enabled,
             minimize_to_tray: self.minimize_to_tray,
             dismiss_extension_prompt: self.dismiss_extension_prompt,
+            confirm_remove: self.confirm_remove,
+            remove_delete_file: self.remove_delete_file,
             appearance: self.appearance.sanitized(),
-        };
-        let _ = prefs.save();
+        }
+    }
+
+    fn persist_prefs(&self) {
+        let _ = self.current_prefs().save();
+    }
+
+    fn open_settings_tab(&mut self, tab: SettingsTab) {
+        let prefs = self.current_prefs();
+        self.settings_dialog.sync_from_prefs(&prefs);
+        self.settings_dialog.tab = tab;
+        self.settings_dialog.open = true;
+    }
+
+    fn request_remove(&mut self, id: String, items: &[adm_core::ManagedDownload]) {
+        if !self.confirm_remove {
+            self.execute_remove(&id, self.remove_delete_file);
+            return;
+        }
+        let (filename, file_path) = items
+            .iter()
+            .find(|i| i.id == id)
+            .map(|i| (i.filename.clone(), i.file_path.clone()))
+            .unwrap_or_else(|| (id.clone(), PathBuf::new()));
+        self.remove_dialog
+            .open_for(id, filename, file_path, self.remove_delete_file);
+    }
+
+    fn execute_remove(&mut self, id: &str, delete_from_disk: bool) {
+        if self.selected_id.as_deref() == Some(id) {
+            self.selected_id = None;
+        }
+        let _ = self.manager.remove(id, delete_from_disk);
+        self.status_toast = Some(if delete_from_disk {
+            "Removed download and deleted file from disk".into()
+        } else {
+            "Removed download from list".into()
+        });
     }
 
     fn copy_to_clipboard(&mut self, text: &str) {
@@ -283,8 +335,8 @@ impl eframe::App for AdmApp {
             }
         }
         if tb.remove_selected {
-            if let Some(id) = self.selected_id.take() {
-                let _ = self.manager.remove(&id, false);
+            if let Some(id) = self.selected_id.clone() {
+                self.request_remove(id, &all_items);
             }
         }
         if tb.pause_all {
@@ -307,28 +359,10 @@ impl eframe::App for AdmApp {
             }
         }
         if tb.open_settings {
-            self.settings_dialog.download_dir =
-                self.default_download_dir.to_string_lossy().into_owned();
-            self.settings_dialog.default_connections = self.manager.default_connections();
-            self.settings_dialog.max_concurrent = self.manager.max_concurrent();
-            self.settings_dialog.clipboard_watch = self.clipboard.enabled;
-            self.settings_dialog.minimize_to_tray = self.minimize_to_tray;
-            self.settings_dialog.appearance = self.appearance.clone();
-            self.settings_dialog.original_appearance = self.appearance.clone();
-            self.settings_dialog.tab = SettingsTab::General;
-            self.settings_dialog.open = true;
+            self.open_settings_tab(SettingsTab::General);
         }
         if tb.open_about {
-            self.settings_dialog.download_dir =
-                self.default_download_dir.to_string_lossy().into_owned();
-            self.settings_dialog.default_connections = self.manager.default_connections();
-            self.settings_dialog.max_concurrent = self.manager.max_concurrent();
-            self.settings_dialog.clipboard_watch = self.clipboard.enabled;
-            self.settings_dialog.minimize_to_tray = self.minimize_to_tray;
-            self.settings_dialog.appearance = self.appearance.clone();
-            self.settings_dialog.original_appearance = self.appearance.clone();
-            self.settings_dialog.tab = SettingsTab::About;
-            self.settings_dialog.open = true;
+            self.open_settings_tab(SettingsTab::About);
         }
         if tb.toggle_clipboard {
             self.clipboard.enabled = !self.clipboard.enabled;
@@ -420,10 +454,7 @@ impl eframe::App for AdmApp {
                     RowAction::Pause(id) => self.manager.pause(&id),
                     RowAction::Cancel(id) => self.manager.cancel(&id),
                     RowAction::Remove(id) => {
-                        if self.selected_id.as_deref() == Some(id.as_str()) {
-                            self.selected_id = None;
-                        }
-                        let _ = self.manager.remove(&id, false);
+                        self.request_remove(id, &all_items);
                     }
                     RowAction::OpenFolder(path) => open_containing_folder(&path),
                     RowAction::CopyUrl(url) => self.copy_to_clipboard(&url),
@@ -512,7 +543,10 @@ impl eframe::App for AdmApp {
                     self.manager
                         .set_global_speed_limit(saved.global_speed_limit_bps);
                     self.clipboard.enabled = saved.clipboard_watch;
-                    self.minimize_to_tray = saved.minimize_to_tray;
+                    self.minimize_to_tray = saved.minimize_to_tray && self.tray.is_some();
+                    self.confirm_remove = saved.confirm_remove;
+                    self.remove_delete_file = saved.remove_delete_file;
+                    self.dismiss_extension_prompt = saved.dismiss_extension_prompt;
                     self.appearance = saved.appearance.sanitized();
                     self.theme_mode = self.appearance.theme_mode;
                     apply_theme(ctx, &self.appearance);
@@ -522,6 +556,27 @@ impl eframe::App for AdmApp {
                     self.appearance = original.sanitized();
                     self.theme_mode = self.appearance.theme_mode;
                     apply_theme(ctx, &self.appearance);
+                }
+                SettingsAction::ResetDefaults => {
+                    let defaults = GuiPrefs::defaults_for(self.system_default_download_dir.clone());
+                    self.default_download_dir = defaults.download_dir.clone();
+                    self.manager
+                        .set_default_connections(defaults.default_connections);
+                    self.manager.set_max_concurrent(defaults.max_concurrent);
+                    self.manager
+                        .set_global_speed_limit(defaults.global_speed_limit_bps);
+                    self.clipboard.enabled = defaults.clipboard_watch;
+                    self.minimize_to_tray = defaults.minimize_to_tray && self.tray.is_some();
+                    self.dismiss_extension_prompt = defaults.dismiss_extension_prompt;
+                    self.confirm_remove = defaults.confirm_remove;
+                    self.remove_delete_file = defaults.remove_delete_file;
+                    self.appearance = defaults.appearance.sanitized();
+                    self.theme_mode = self.appearance.theme_mode;
+                    apply_theme(ctx, &self.appearance);
+                    self.persist_prefs();
+                    let synced = self.current_prefs();
+                    self.settings_dialog.sync_from_prefs(&synced);
+                    self.status_toast = Some("All settings reset to defaults".into());
                 }
                 SettingsAction::InstallNativeHost(ext_id) => {
                     self.settings_dialog.native_host_status = Some(install_native_host_bin(ext_id));
@@ -620,6 +675,24 @@ impl eframe::App for AdmApp {
                     self.dismiss_extension_prompt = true;
                     self.persist_prefs();
                 }
+            }
+        }
+
+        if let Some(rm_action) = dialogs::show_remove_confirm(ctx, &mut self.remove_dialog, pal) {
+            match rm_action {
+                RemoveConfirmAction::Confirm {
+                    id,
+                    delete_from_disk,
+                    dont_ask_again,
+                } => {
+                    if dont_ask_again {
+                        self.confirm_remove = false;
+                        self.remove_delete_file = delete_from_disk;
+                        self.persist_prefs();
+                    }
+                    self.execute_remove(&id, delete_from_disk);
+                }
+                RemoveConfirmAction::Cancel => {}
             }
         }
 

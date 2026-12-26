@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use adm_core::browser::BrowserStatus;
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, Vec2};
 
-use crate::prefs::AppearanceSettings;
+use crate::prefs::{AppearanceSettings, GuiPrefs};
 use crate::theme::{Palette, ThemeMode, ACCENT_PRESETS};
 use crate::ui::format::parse_rate;
 use crate::ui::icons::{paint_icon, IconKind};
@@ -27,6 +27,9 @@ pub struct SettingsDialog {
     pub global_speed_limit: String,
     pub clipboard_watch: bool,
     pub minimize_to_tray: bool,
+    pub confirm_remove: bool,
+    pub remove_delete_file: bool,
+    pub show_extension_prompt: bool,
     pub appearance: AppearanceSettings,
     pub original_appearance: AppearanceSettings,
     pub chrome_ext_id: String,
@@ -35,34 +38,50 @@ pub struct SettingsDialog {
 }
 
 impl SettingsDialog {
-    pub fn new(
-        download_dir: PathBuf,
-        default_connections: usize,
-        max_concurrent: usize,
-        global_speed_limit_bps: u64,
-        clipboard_watch: bool,
-        minimize_to_tray: bool,
-        appearance: AppearanceSettings,
-    ) -> Self {
+    pub fn new(prefs: &GuiPrefs) -> Self {
+        let appearance = prefs.appearance.sanitized();
         Self {
             open: false,
             tab: SettingsTab::General,
-            download_dir: download_dir.to_string_lossy().into_owned(),
-            default_connections,
-            max_concurrent,
-            global_speed_limit: if global_speed_limit_bps == 0 {
+            download_dir: prefs.download_dir.to_string_lossy().into_owned(),
+            default_connections: prefs.default_connections,
+            max_concurrent: prefs.max_concurrent,
+            global_speed_limit: if prefs.global_speed_limit_bps == 0 {
                 "0".into()
             } else {
-                format!("{global_speed_limit_bps}")
+                format!("{}", prefs.global_speed_limit_bps)
             },
-            clipboard_watch,
-            minimize_to_tray,
+            clipboard_watch: prefs.clipboard_watch,
+            minimize_to_tray: prefs.minimize_to_tray,
+            confirm_remove: prefs.confirm_remove,
+            remove_delete_file: prefs.remove_delete_file,
+            show_extension_prompt: !prefs.dismiss_extension_prompt,
             original_appearance: appearance.clone(),
             appearance,
             chrome_ext_id: String::new(),
             native_host_status: None,
             error: None,
         }
+    }
+
+    pub fn sync_from_prefs(&mut self, prefs: &GuiPrefs) {
+        self.download_dir = prefs.download_dir.to_string_lossy().into_owned();
+        self.default_connections = prefs.default_connections;
+        self.max_concurrent = prefs.max_concurrent;
+        self.global_speed_limit = if prefs.global_speed_limit_bps == 0 {
+            "0".into()
+        } else {
+            format!("{}", prefs.global_speed_limit_bps)
+        };
+        self.clipboard_watch = prefs.clipboard_watch;
+        self.minimize_to_tray = prefs.minimize_to_tray;
+        self.confirm_remove = prefs.confirm_remove;
+        self.remove_delete_file = prefs.remove_delete_file;
+        self.show_extension_prompt = !prefs.dismiss_extension_prompt;
+        let appearance = prefs.appearance.sanitized();
+        self.original_appearance = appearance.clone();
+        self.appearance = appearance;
+        self.error = None;
     }
 }
 
@@ -74,6 +93,9 @@ pub struct SavedSettings {
     pub global_speed_limit_bps: u64,
     pub clipboard_watch: bool,
     pub minimize_to_tray: bool,
+    pub confirm_remove: bool,
+    pub remove_delete_file: bool,
+    pub dismiss_extension_prompt: bool,
     pub appearance: AppearanceSettings,
 }
 
@@ -82,6 +104,7 @@ pub enum SettingsAction {
     PreviewAppearance(AppearanceSettings),
     Save(SavedSettings),
     Cancel(AppearanceSettings),
+    ResetDefaults,
     InstallNativeHost(Option<String>),
     OpenExtensionSetup,
     CopyUrl(String),
@@ -172,6 +195,29 @@ pub fn show_settings(
                     ui.checkbox(
                         &mut dlg.minimize_to_tray,
                         "Minimize to system tray when closing window",
+                    );
+
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("CONFIRMATIONS & PROMPTS")
+                            .small()
+                            .strong()
+                            .color(pal.text_muted),
+                    );
+                    ui.add_space(4.0);
+                    ui.checkbox(
+                        &mut dlg.confirm_remove,
+                        "Ask for confirmation before removing downloads",
+                    );
+                    ui.checkbox(
+                        &mut dlg.remove_delete_file,
+                        "Delete downloaded file from disk by default when removing",
+                    );
+                    ui.checkbox(
+                        &mut dlg.show_extension_prompt,
+                        "Show startup browser extension reminder if missing",
                     );
                 }
 
@@ -267,7 +313,7 @@ pub fn show_settings(
                             }
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Reset Defaults").clicked() {
+                            if ui.small_button("Reset Appearance").clicked() {
                                 dlg.appearance = AppearanceSettings::default();
                             }
                         });
@@ -499,6 +545,9 @@ pub fn show_settings(
                                 global_speed_limit_bps: bps,
                                 clipboard_watch: dlg.clipboard_watch,
                                 minimize_to_tray: dlg.minimize_to_tray,
+                                confirm_remove: dlg.confirm_remove,
+                                remove_delete_file: dlg.remove_delete_file,
+                                dismiss_extension_prompt: !dlg.show_extension_prompt,
                                 appearance,
                             }));
                             dlg.error = None;
@@ -512,6 +561,17 @@ pub fn show_settings(
                     dlg.open = false;
                     action = Some(SettingsAction::Cancel(dlg.original_appearance.clone()));
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .button("Reset All Defaults")
+                        .on_hover_text(
+                            "Restore all General, Appearance, and confirmation settings to factory defaults",
+                        )
+                        .clicked()
+                    {
+                        action = Some(SettingsAction::ResetDefaults);
+                    }
+                });
             });
         });
 
