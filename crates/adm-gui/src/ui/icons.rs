@@ -14,7 +14,6 @@ pub enum IconKind {
     Restart,
     Stop,
     Trash,
-    Bolt,
     Clipboard,
     Settings,
     Sun,
@@ -191,20 +190,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
             painter.rect_stroke(body, CornerRadius::same(2), st, egui::StrokeKind::Inside);
             painter.line_segment([p(-0.08, -0.06), p(-0.08, 0.20)], st);
             painter.line_segment([p(0.08, -0.06), p(0.08, 0.20)], st);
-        }
-        IconKind::Bolt => {
-            painter.add(Shape::convex_polygon(
-                vec![
-                    p(0.08, -0.38),
-                    p(-0.26, 0.04),
-                    p(0.0, 0.04),
-                    p(-0.08, 0.38),
-                    p(0.26, -0.04),
-                    p(0.0, -0.04),
-                ],
-                color,
-                Stroke::NONE,
-            ));
         }
         IconKind::Clipboard => {
             let body = Rect::from_min_max(p(-0.26, -0.24), p(0.26, 0.34));

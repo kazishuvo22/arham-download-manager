@@ -18,7 +18,6 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::clipboard::ClipboardWatcher;
-use crate::demo;
 use crate::prefs::{AppearanceSettings, GuiPrefs};
 use crate::theme::{apply_theme, Palette, ThemeMode};
 use crate::tray::{TrayAction, TrayController};
@@ -557,19 +556,6 @@ impl eframe::App for AdmApp {
         if tb.resume_all {
             self.manager.resume_all();
         }
-        if tb.start_demo {
-            match demo::start_demo_download(
-                self.rt.handle(),
-                &self.manager,
-                &self.default_download_dir,
-            ) {
-                Ok(id) => {
-                    self.select_single(id);
-                    self.status_toast = Some("Started 16 MiB 8-thread local demo".into());
-                }
-                Err(e) => self.status_toast = Some(e),
-            }
-        }
         if tb.open_settings {
             self.open_settings_tab(SettingsTab::General);
         }
@@ -765,20 +751,6 @@ impl eframe::App for AdmApp {
                                 &self.default_download_dir,
                                 self.manager.default_connections(),
                             );
-                        }
-                        RowAction::StartDemo => {
-                            match demo::start_demo_download(
-                                self.rt.handle(),
-                                &self.manager,
-                                &self.default_download_dir,
-                            ) {
-                                Ok(id) => {
-                                    self.select_single(id);
-                                    self.status_toast =
-                                        Some("Started 16 MiB 8-thread local demo".into());
-                                }
-                                Err(e) => self.status_toast = Some(e),
-                            }
                         }
                     }
                 }

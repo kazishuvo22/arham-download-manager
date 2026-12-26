@@ -33,7 +33,7 @@ A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded
   - **Font Size:** `11.0–20.0 px` slider + quick presets (`Small`, `Normal`, `Large`)
   - **Button Padding:** Horizontal (`6–26 px`) & Vertical (`3–16 px`) sliders + quick presets (`Compact`, `Comfortable`, `Spacious`)
 - Reliable system tray (`Show Window`, `Pause All`, `Resume All`, `Quit`) powered by immediate OS-callback handlers that execute cleanly even when the main window is hidden.
-- Opt-in clipboard URL watcher and built-in **Demo 16 MiB** localhost range server to visualize 8-thread segmentation immediately.
+- Opt-in clipboard URL watcher and a **Start Download** confirmation popup (**Start Download**, **Download Later**, or **Cancel**) whenever a link is attached from a browser extension, clipboard, or command line.
 
 ### Browser Integration
 - Zero-dependency Manifest V3 extension (`browser-extension/`) for **Chrome, Edge, Brave, and Firefox**.

@@ -25,7 +25,6 @@ pub struct ToolbarActions {
     pub remove_selected: bool,
     pub pause_all: bool,
     pub resume_all: bool,
-    pub start_demo: bool,
     pub open_settings: bool,
     pub open_about: bool,
     pub toggle_clipboard: bool,
@@ -120,17 +119,6 @@ pub fn show(
                             .clicked()
                         {
                             actions.remove_selected = true;
-                        }
-
-                        ui.separator();
-
-                        if icon_button(ui, IconKind::Bolt, "Demo 16 MiB", true, pal)
-                            .on_hover_text(
-                                "Run an in-process 8-thread 16 MiB localhost download demo",
-                            )
-                            .clicked()
-                        {
-                            actions.start_demo = true;
                         }
 
                         let spacer = (ui.available_width() - cached_right_w).max(12.0);

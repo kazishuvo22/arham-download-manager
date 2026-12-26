@@ -6,7 +6,7 @@ use eframe::egui::{self, CornerRadius, RichText, Stroke, Vec2};
 
 use crate::theme::{input_margin, Palette};
 use crate::ui::format::{format_bytes, format_eta, format_speed};
-use crate::ui::icons::{icon_button, paint_icon, primary_icon_button, status_pill, IconKind};
+use crate::ui::icons::{paint_icon, primary_icon_button, status_pill, IconKind};
 use crate::ui::toolbar::SelectionSummary;
 
 /// Action triggered from a row, selection control, or empty-state CTA in the main dashboard.
@@ -31,7 +31,6 @@ pub enum RowAction {
     OpenFolder(PathBuf),
     CopyUrl(String),
     OpenAddUrl,
-    StartDemo,
 }
 
 pub fn show(
@@ -119,24 +118,16 @@ pub fn show(
                                 ui.add_space(6.0);
                                 ui.label(
                                     RichText::new(
-                                        "Paste a link or try the built-in 8-thread 16 MiB demo.",
+                                        "Click Add URL, use Batch Import, or capture links directly from your browser.",
                                     )
                                     .color(pal.text_muted),
                                 );
                                 ui.add_space(16.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 10.0;
-                                    if primary_icon_button(ui, IconKind::Plus, "Add URL", true, pal)
-                                        .clicked()
-                                    {
-                                        action = Some(RowAction::OpenAddUrl);
-                                    }
-                                    if icon_button(ui, IconKind::Bolt, "Demo 16 MiB", true, pal)
-                                        .clicked()
-                                    {
-                                        action = Some(RowAction::StartDemo);
-                                    }
-                                });
+                                if primary_icon_button(ui, IconKind::Plus, "Add URL", true, pal)
+                                    .clicked()
+                                {
+                                    action = Some(RowAction::OpenAddUrl);
+                                }
                             });
                         });
                 });
