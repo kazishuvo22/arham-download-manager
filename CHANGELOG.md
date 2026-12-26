@@ -5,6 +5,13 @@ All notable changes to **Arham Download Manager** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-26
+
+### Added
+- **Mini download progress popup window (`adm-gui`):** Opens an independent native progress popup while downloading (configurable via **Settings → General → Show mini download progress popup while downloading**) showing live percentage in the title bar, category icon, filename, status pill, multi-download switcher (`< 1/N >`), live speed/ETA, accent progress bar, proportional multi-segment bar, compact stats grid, **Pause / Resume**, **Cancel / Restart**, **Minimize to Tray**, and **Main Window** controls.
+- **Double-click & context menu quick access:** Double-clicking an unfinished download's filename in the main dashboard (or choosing **Show Progress Window** from its context menu) opens the mini progress popup directly; double-clicking a completed download opens the downloaded file.
+- **Live system tray percentage & background updates:** Renders a dynamic 64×64 badge tray icon showing aggregate progress (`0–100%`) with an accent progress bar, updates the tray tooltip and top status menu row with live percentage/speed/ETA, adds a **Show Download Progress** tray menu item, and runs the Windows system tray on a dedicated Win32 message-pump thread (`adm-tray`) so tray progress updates, clicks, and completion popups remain responsive even while all windows are hidden in the tray.
+
 ## [0.3.1] - 2026-12-26
 
 ### Fixed
