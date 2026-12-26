@@ -48,7 +48,7 @@ chmod +x "${STAGE_DIR}/adm-gui" "${STAGE_DIR}/adm" "${STAGE_DIR}/adm-native-host
 cp "${SCRIPT_DIR}/arham-download-manager.desktop" "${STAGE_DIR}/"
 cp browser-extension/icons/icon128.png "${STAGE_DIR}/arham-download-manager.png"
 cp -R browser-extension "${STAGE_DIR}/browser-extension"
-cp README.md LICENSE "${STAGE_DIR}/"
+cp README.md LICENSE NOTICE "${STAGE_DIR}/"
 
 cat > "${STAGE_DIR}/install.sh" <<'EOF'
 #!/usr/bin/env bash

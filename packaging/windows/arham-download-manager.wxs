@@ -48,6 +48,7 @@
 
       <Component Id="DocsFiles" Guid="4d6c3f51-8e47-40ba-a254-6fb1ad908004">
         <File Id="LICENSE" Source="$(var.RepoRoot)\LICENSE" KeyPath="yes" />
+        <File Id="NOTICE" Source="$(var.RepoRoot)\NOTICE" />
         <File Id="README.md" Source="$(var.RepoRoot)\README.md" />
       </Component>
     </ComponentGroup>

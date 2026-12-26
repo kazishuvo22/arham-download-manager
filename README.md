@@ -180,4 +180,6 @@ packaging/          # Windows, macOS, Linux, icon generator, and extension packa
 
 ## License
 
-Released under the [MIT License](LICENSE).
+Released under the [Apache License 2.0](LICENSE) with mandatory attribution via the [NOTICE](NOTICE) file.
+
+Anyone is free to use this software (for personal or commercial purposes) at no cost. If you reuse, redistribute, or modify it (in source or binary form), you must retain the `LICENSE` and `NOTICE` credit to **Kazi Shuvo (`kazishuvo22`)** and clearly mark any modified files.

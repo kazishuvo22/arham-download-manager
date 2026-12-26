@@ -203,6 +203,7 @@ pub fn uninstall_all(install_dir: PathBuf, tx: Sender<ProgressMsg>) {
             "adm-native-host.exe",
             "README.md",
             "LICENSE",
+            "NOTICE",
         ] {
             let _ = std::fs::remove_file(install_dir.join(name));
         }

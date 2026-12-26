@@ -51,6 +51,7 @@ foreach ($bin in $Binaries) {
 
 Copy-Item -Path (Join-Path $RepoRoot "README.md") -Destination $StageDir -Force
 Copy-Item -Path (Join-Path $RepoRoot "LICENSE") -Destination $StageDir -Force
+Copy-Item -Path (Join-Path $RepoRoot "NOTICE") -Destination $StageDir -Force
 Copy-Item -Path (Join-Path $RepoRoot "browser-extension") -Destination (Join-Path $StageDir "browser-extension") -Recurse -Force
 
 $InstallScript = @'
@@ -67,7 +68,7 @@ $SourceDir = $PSScriptRoot
 
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 
-foreach ($file in @("adm-gui.exe", "adm.exe", "adm-native-host.exe", "README.md", "LICENSE")) {
+foreach ($file in @("adm-gui.exe", "adm.exe", "adm-native-host.exe", "README.md", "LICENSE", "NOTICE")) {
     Copy-Item -Path (Join-Path $SourceDir $file) -Destination $InstallDir -Force
 }
 

@@ -41,7 +41,7 @@ chmod +x "${APP_DIR}/Contents/MacOS/adm-gui" \
          "${APP_DIR}/Contents/MacOS/adm-native-host"
 
 cp -R browser-extension "${APP_DIR}/Contents/Resources/browser-extension"
-cp README.md LICENSE "${APP_DIR}/Contents/Resources/"
+cp README.md LICENSE NOTICE "${APP_DIR}/Contents/Resources/"
 
 sed "s/__VERSION__/${VERSION}/g" "${SCRIPT_DIR}/Info.plist" > "${APP_DIR}/Contents/Info.plist"
 
