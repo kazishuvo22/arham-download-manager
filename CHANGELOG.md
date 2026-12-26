@@ -5,6 +5,14 @@ All notable changes to **Arham Download Manager** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-26
+
+### Fixed
+- **Auto-updater HTTP 403 rate limit:** Resolved latest releases via GitHub's public web endpoint (`releases/latest`), `SHA256SUMS.txt`, and `RELEASE_NOTES.md` first — falling back to the REST API only if the web check fails — eliminating `HTTP 403 Forbidden` errors on shared/NAT IPs. Also reads `HEAD` `Content-Length` headers directly for reliable asset size reporting.
+
+### Changed
+- Removed the optional **Expected SHA-256** field from the automatic **Start Download** popup to keep incoming link confirmations clean and focused (the optional SHA-256 field remains available in the manual **Add Download URL** dialog).
+
 ## [0.3.0] - 2026-12-26
 
 ### Added
