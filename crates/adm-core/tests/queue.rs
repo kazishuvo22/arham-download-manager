@@ -233,3 +233,136 @@ async fn queue_manager_pause_and_resume() {
     srv.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn queue_manager_enforces_max_concurrent_3_and_queues_rest() {
+    let payload = vec![0x42u8; 512 * 1024];
+    let (addr, srv) = start_range_server(payload, 25).await;
+    let dir = unique_dir("conc3");
+    let db = dir.join("queue.db");
+
+    let cfg = DownloadConfig {
+        max_connections: 2,
+        min_split_size: 128 * 1024,
+        write_buffer_size: 32 * 1024,
+        ..Default::default()
+    };
+
+    let mgr = DownloadManager::new(db, 3, cfg, Handle::current()).unwrap();
+    let urls: Vec<String> = (1..=5).map(|i| format!("{addr}/file_{i}.bin")).collect();
+    let ids: Vec<String> = mgr
+        .enqueue_batch(urls, dir.clone(), None)
+        .into_iter()
+        .map(|r| r.unwrap())
+        .collect();
+    assert_eq!(ids.len(), 5);
+
+    let mut max_observed = 0usize;
+    let mut all_done = false;
+    for _ in 0..300 {
+        let active = mgr.active_count();
+        max_observed = max_observed.max(active);
+        assert!(
+            active <= 3,
+            "expected at most 3 concurrent downloads, saw {active}"
+        );
+        if mgr
+            .list_items()
+            .iter()
+            .all(|i| i.status == DownloadStatus::Completed)
+        {
+            all_done = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(all_done, "expected all 5 downloads to complete");
+    assert_eq!(max_observed, 3, "expected queue to saturate concurrency=3");
+    for i in 1..=5 {
+        assert_eq!(
+            std::fs::metadata(dir.join(format!("file_{i}.bin")))
+                .unwrap()
+                .len(),
+            512 * 1024
+        );
+    }
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn queue_manager_restart_completed_and_batch_respects_concurrency() {
+    let payload = vec![0x7Eu8; 256 * 1024];
+    let (addr, srv) = start_range_server(payload, 20).await;
+    let dir = unique_dir("restart_batch");
+    let db = dir.join("queue.db");
+
+    let cfg = DownloadConfig {
+        max_connections: 2,
+        min_split_size: 64 * 1024,
+        write_buffer_size: 32 * 1024,
+        ..Default::default()
+    };
+
+    let mgr = DownloadManager::new(db, 3, cfg, Handle::current()).unwrap();
+    let urls: Vec<String> = (1..=4).map(|i| format!("{addr}/r_{i}.bin")).collect();
+    let ids: Vec<String> = mgr
+        .enqueue_batch(urls, dir.clone(), None)
+        .into_iter()
+        .map(|r| r.unwrap())
+        .collect();
+
+    // Wait for initial completion.
+    for _ in 0..300 {
+        if mgr
+            .list_items()
+            .iter()
+            .all(|i| i.status == DownloadStatus::Completed)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(mgr
+        .list_items()
+        .iter()
+        .all(|i| i.status == DownloadStatus::Completed));
+
+    // Restart all 4 completed downloads at once; concurrency must remain <= 3.
+    mgr.restart_many(&ids);
+    let mut saw_active = false;
+    let mut all_done = false;
+    for _ in 0..300 {
+        let active = mgr.active_count();
+        assert!(
+            active <= 3,
+            "expected at most 3 concurrent restarts, saw {active}"
+        );
+        if active > 0 {
+            saw_active = true;
+        }
+        if mgr
+            .list_items()
+            .iter()
+            .all(|i| i.status == DownloadStatus::Completed)
+        {
+            all_done = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(saw_active, "expected restart_many to re-run downloads");
+    assert!(all_done, "expected all 4 restarted downloads to complete");
+    for i in 1..=4 {
+        assert_eq!(
+            std::fs::metadata(dir.join(format!("r_{i}.bin")))
+                .unwrap()
+                .len(),
+            256 * 1024
+        );
+    }
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

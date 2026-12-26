@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -62,6 +62,7 @@ struct ManagerInner {
     configs: HashMap<String, DownloadConfig>,
     output_paths: HashMap<String, PathBuf>,
     active_handles: HashMap<String, ControlHandle>,
+    pending_restarts: HashSet<String>,
     per_item_limits: HashMap<String, u64>,
     max_concurrent: usize,
     global_speed_limit_bps: u64,
@@ -176,6 +177,7 @@ impl DownloadManager {
                 configs,
                 output_paths,
                 active_handles: HashMap::new(),
+                pending_restarts: HashSet::new(),
                 per_item_limits: HashMap::new(),
                 max_concurrent: max_concurrent.clamp(1, 8),
                 global_speed_limit_bps: global_limit,
@@ -310,7 +312,7 @@ impl DownloadManager {
         }
     }
 
-    /// Marks a paused/failed download as queued and dispatches when capacity allows.
+    /// Marks a paused/failed/cancelled download as queued and dispatches when capacity allows.
     pub fn resume(&self, id: &str) -> Result<()> {
         {
             let mut inner = self.inner.lock().expect("download manager mutex poisoned");
@@ -330,6 +332,121 @@ impl DownloadManager {
         }
         self.dispatch_pending();
         Ok(())
+    }
+
+    /// Restarts a download from byte 0 (even if already `Completed`).
+    /// Active downloads are cancelled first and automatically re-queued on teardown.
+    pub fn restart(&self, id: &str) -> Result<()> {
+        let should_dispatch = {
+            let mut inner = self.inner.lock().expect("download manager mutex poisoned");
+            if !inner.items.contains_key(id) {
+                return Err(AdmError::StateNotFound(id.to_string()));
+            }
+            if let Some(handle) = inner.active_handles.get(id).cloned() {
+                inner.pending_restarts.insert(id.to_string());
+                handle.cancel();
+                false
+            } else {
+                reset_item_for_restart(&mut inner, id)?;
+                true
+            }
+        };
+        if should_dispatch {
+            self.dispatch_pending();
+        }
+        Ok(())
+    }
+
+    /// Pauses multiple downloads (active or pending).
+    pub fn pause_many(&self, ids: &[String]) {
+        {
+            let mut inner = self.inner.lock().expect("download manager mutex poisoned");
+            for id in ids {
+                if let Some(handle) = inner.active_handles.get(id).cloned() {
+                    inner.pending_restarts.remove(id);
+                    handle.pause();
+                } else if let Some(item) = inner.items.get_mut(id) {
+                    if item.status == DownloadStatus::Pending {
+                        item.status = DownloadStatus::Paused;
+                        item.speed_bps = 0.0;
+                        item.active_connections = 0;
+                        let _ = inner.store.update_status(id, DownloadStatus::Paused);
+                    }
+                }
+            }
+        }
+        self.dispatch_pending();
+    }
+
+    /// Cancels multiple downloads cleanly.
+    pub fn cancel_many(&self, ids: &[String]) {
+        let mut inner = self.inner.lock().expect("download manager mutex poisoned");
+        for id in ids {
+            inner.pending_restarts.remove(id);
+            if let Some(handle) = inner.active_handles.get(id) {
+                handle.cancel();
+            } else if let Some(item) = inner.items.get_mut(id) {
+                if matches!(
+                    item.status,
+                    DownloadStatus::Pending | DownloadStatus::Paused | DownloadStatus::Failed
+                ) {
+                    item.status = DownloadStatus::Cancelled;
+                    item.speed_bps = 0.0;
+                    item.active_connections = 0;
+                    let _ = inner.store.update_status(id, DownloadStatus::Cancelled);
+                }
+            }
+        }
+    }
+
+    /// Marks all eligible (`Paused`, `Failed`, `Cancelled`) IDs as queued and dispatches once,
+    /// strictly respecting `max_concurrent`.
+    pub fn resume_many(&self, ids: &[String]) {
+        let mut changed = false;
+        {
+            let mut inner = self.inner.lock().expect("download manager mutex poisoned");
+            for id in ids {
+                if let Some(item) = inner.items.get_mut(id) {
+                    if !matches!(
+                        item.status,
+                        DownloadStatus::Active
+                            | DownloadStatus::Completed
+                            | DownloadStatus::Pending
+                    ) {
+                        item.status = DownloadStatus::Pending;
+                        item.error_message = None;
+                        let _ = inner.store.update_status(id, DownloadStatus::Pending);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if changed {
+            self.dispatch_pending();
+        }
+    }
+
+    /// Restarts multiple downloads from byte 0, dispatching once so at most `max_concurrent`
+    /// start immediately and the rest wait in the queue.
+    pub fn restart_many(&self, ids: &[String]) {
+        let mut should_dispatch = false;
+        {
+            let mut inner = self.inner.lock().expect("download manager mutex poisoned");
+            for id in ids {
+                if !inner.items.contains_key(id) {
+                    continue;
+                }
+                if let Some(handle) = inner.active_handles.get(id).cloned() {
+                    inner.pending_restarts.insert(id.clone());
+                    handle.cancel();
+                } else if reset_item_for_restart(&mut inner, id).is_ok() {
+                    should_dispatch = true;
+                }
+            }
+        }
+        if should_dispatch {
+            self.dispatch_pending();
+        }
     }
 
     /// Pauses every active or pending download.
@@ -612,7 +729,10 @@ impl DownloadManager {
                 {
                     let mut inner = mgr.inner.lock().expect("download manager mutex poisoned");
                     inner.active_handles.remove(&launch.id);
-                    if let Some(item) = inner.items.get_mut(&launch.id) {
+                    let restart_queued = inner.pending_restarts.remove(&launch.id);
+                    if restart_queued {
+                        let _ = reset_item_for_restart(&mut inner, &launch.id);
+                    } else if let Some(item) = inner.items.get_mut(&launch.id) {
                         item.speed_bps = 0.0;
                         item.eta_secs = None;
                         item.active_connections = 0;
@@ -630,6 +750,10 @@ impl DownloadManager {
                                     item.category = FileCategory::from_filename(&item.filename);
                                 }
                                 item.error_message = None;
+                                for seg in &mut item.segments {
+                                    seg.state = crate::telemetry::SegmentState::Completed;
+                                    seg.downloaded = seg.total_len();
+                                }
                             }
                             Err(AdmError::Paused) => {
                                 item.status = DownloadStatus::Paused;
@@ -649,6 +773,33 @@ impl DownloadManager {
             });
         }
     }
+}
+
+fn reset_item_for_restart(inner: &mut ManagerInner, id: &str) -> Result<()> {
+    let file_path = inner
+        .items
+        .get(id)
+        .map(|i| i.file_path.clone())
+        .ok_or_else(|| AdmError::StateNotFound(id.to_string()))?;
+
+    let _ = std::fs::remove_file(&file_path);
+    let part = crate::storage::temp_part_path(&file_path);
+    let _ = std::fs::remove_file(part);
+
+    let _ = inner.store.save_segments(id, &[]);
+    let _ = inner.store.update_status(id, DownloadStatus::Pending);
+
+    if let Some(item) = inner.items.get_mut(id) {
+        item.status = DownloadStatus::Pending;
+        item.downloaded_bytes = 0;
+        item.speed_bps = 0.0;
+        item.eta_secs = None;
+        item.active_connections = 0;
+        item.segments.clear();
+        item.speed_history.clear();
+        item.error_message = None;
+    }
+    Ok(())
 }
 
 fn effective_limit(global_bps: u64, per_item_bps: Option<u64>) -> u64 {
