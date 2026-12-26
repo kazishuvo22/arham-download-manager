@@ -12,6 +12,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::clipboard::ClipboardWatcher;
 use crate::demo;
+use crate::prefs::{AppearanceSettings, GuiPrefs};
 use crate::theme::{apply_theme, Palette, ThemeMode};
 use crate::tray::{TrayAction, TrayController};
 use crate::ui::dashboard::{self, RowAction};
@@ -42,6 +43,7 @@ pub struct AdmApp {
     pub category_filter: FileCategory,
     pub search_query: String,
     pub theme_mode: ThemeMode,
+    pub appearance: AppearanceSettings,
     pub add_dialog: AddUrlDialog,
     pub batch_dialog: BatchDialog,
     pub settings_dialog: SettingsDialog,
@@ -62,8 +64,14 @@ impl AdmApp {
         manager: DownloadManager,
         default_download_dir: PathBuf,
     ) -> Self {
-        let theme_mode = ThemeMode::Dark;
-        apply_theme(&cc.egui_ctx, theme_mode);
+        let prefs = GuiPrefs::load_or_default(default_download_dir);
+        let default_download_dir = prefs.download_dir.clone();
+        let appearance = prefs.appearance.sanitized();
+        let theme_mode = appearance.theme_mode;
+        apply_theme(&cc.egui_ctx, &appearance);
+        manager.set_default_connections(prefs.default_connections);
+        manager.set_max_concurrent(prefs.max_concurrent);
+        manager.set_global_speed_limit(prefs.global_speed_limit_bps);
         let default_conns = manager.default_connections();
         let max_concurrent = manager.max_concurrent();
         let global_limit = manager.global_speed_limit();
@@ -73,7 +81,7 @@ impl AdmApp {
             manager.clone(),
             ipc_endpoint_path.clone(),
         );
-        let minimize_to_tray = tray.is_some();
+        let minimize_to_tray = prefs.minimize_to_tray && tray.is_some();
         let (ipc_notify_tx, ipc_notify_rx) = tokio_mpsc::unbounded_channel();
         let ipc_server = IpcServer::start(
             manager.clone(),
@@ -93,6 +101,7 @@ impl AdmApp {
             category_filter: FileCategory::All,
             search_query: String::new(),
             theme_mode,
+            appearance: appearance.clone(),
             add_dialog: AddUrlDialog::new(default_download_dir.clone(), default_conns),
             batch_dialog: BatchDialog::new(default_download_dir.clone(), default_conns),
             settings_dialog: SettingsDialog::new(
@@ -100,19 +109,32 @@ impl AdmApp {
                 default_conns,
                 max_concurrent,
                 global_limit,
-                false,
+                prefs.clipboard_watch,
                 minimize_to_tray,
-                theme_mode,
+                appearance,
             ),
             status_toast: None,
             inspector_speed_input: "0".into(),
-            clipboard: ClipboardWatcher::new(false),
+            clipboard: ClipboardWatcher::new(prefs.clipboard_watch),
             tray,
             minimize_to_tray,
             ipc_server,
             ipc_notify_rx,
             quitting: false,
         }
+    }
+
+    fn persist_prefs(&self) {
+        let prefs = GuiPrefs {
+            download_dir: self.default_download_dir.clone(),
+            default_connections: self.manager.default_connections(),
+            max_concurrent: self.manager.max_concurrent(),
+            global_speed_limit_bps: self.manager.global_speed_limit(),
+            clipboard_watch: self.clipboard.enabled,
+            minimize_to_tray: self.minimize_to_tray,
+            appearance: self.appearance.sanitized(),
+        };
+        let _ = prefs.save();
     }
 
     fn copy_to_clipboard(&mut self, text: &str) {
@@ -193,7 +215,7 @@ impl eframe::App for AdmApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
-        let pal = Palette::for_mode(self.theme_mode);
+        let pal = Palette::from_appearance(&self.appearance);
         let all_items = self.manager.list_items();
         let active_count = self.manager.active_count();
         let aggregate_speed = self.manager.aggregate_speed_bps();
@@ -268,18 +290,22 @@ impl eframe::App for AdmApp {
             self.settings_dialog.max_concurrent = self.manager.max_concurrent();
             self.settings_dialog.clipboard_watch = self.clipboard.enabled;
             self.settings_dialog.minimize_to_tray = self.minimize_to_tray;
-            self.settings_dialog.theme_mode = self.theme_mode;
+            self.settings_dialog.appearance = self.appearance.clone();
+            self.settings_dialog.original_appearance = self.appearance.clone();
             self.settings_dialog.open = true;
         }
         if tb.toggle_clipboard {
             self.clipboard.enabled = !self.clipboard.enabled;
+            self.persist_prefs();
         }
         if tb.toggle_theme {
             self.theme_mode = match self.theme_mode {
                 ThemeMode::Dark => ThemeMode::Light,
                 ThemeMode::Light => ThemeMode::Dark,
             };
-            apply_theme(ctx, self.theme_mode);
+            self.appearance.theme_mode = self.theme_mode;
+            apply_theme(ctx, &self.appearance);
+            self.persist_prefs();
         }
 
         sidebar::show(
@@ -412,6 +438,11 @@ impl eframe::App for AdmApp {
             settings::show_settings(ctx, &mut self.settings_dialog, ipc_port, pal)
         {
             match settings_action {
+                SettingsAction::PreviewAppearance(preview) => {
+                    self.appearance = preview.sanitized();
+                    self.theme_mode = self.appearance.theme_mode;
+                    apply_theme(ctx, &self.appearance);
+                }
                 SettingsAction::Save(saved) => {
                     self.default_download_dir = saved.download_dir;
                     self.manager
@@ -421,10 +452,15 @@ impl eframe::App for AdmApp {
                         .set_global_speed_limit(saved.global_speed_limit_bps);
                     self.clipboard.enabled = saved.clipboard_watch;
                     self.minimize_to_tray = saved.minimize_to_tray;
-                    if self.theme_mode != saved.theme_mode {
-                        self.theme_mode = saved.theme_mode;
-                        apply_theme(ctx, self.theme_mode);
-                    }
+                    self.appearance = saved.appearance.sanitized();
+                    self.theme_mode = self.appearance.theme_mode;
+                    apply_theme(ctx, &self.appearance);
+                    self.persist_prefs();
+                }
+                SettingsAction::Cancel(original) => {
+                    self.appearance = original.sanitized();
+                    self.theme_mode = self.appearance.theme_mode;
+                    apply_theme(ctx, &self.appearance);
                 }
                 SettingsAction::InstallNativeHost(ext_id) => {
                     self.settings_dialog.native_host_status = Some(install_native_host_bin(ext_id));

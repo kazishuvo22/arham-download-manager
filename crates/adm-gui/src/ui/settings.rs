@@ -1,20 +1,31 @@
 use std::path::PathBuf;
 
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, Vec2};
 
-use crate::theme::{Palette, ThemeMode};
+use crate::prefs::AppearanceSettings;
+use crate::theme::{Palette, ThemeMode, ACCENT_PRESETS};
 use crate::ui::format::parse_rate;
+
+/// Active tab inside the Settings window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsTab {
+    General,
+    Appearance,
+    Browser,
+}
 
 /// State for the Settings modal dialog.
 pub struct SettingsDialog {
     pub open: bool,
+    pub tab: SettingsTab,
     pub download_dir: String,
     pub default_connections: usize,
     pub max_concurrent: usize,
     pub global_speed_limit: String,
     pub clipboard_watch: bool,
     pub minimize_to_tray: bool,
-    pub theme_mode: ThemeMode,
+    pub appearance: AppearanceSettings,
+    pub original_appearance: AppearanceSettings,
     pub chrome_ext_id: String,
     pub native_host_status: Option<String>,
     pub error: Option<String>,
@@ -28,10 +39,11 @@ impl SettingsDialog {
         global_speed_limit_bps: u64,
         clipboard_watch: bool,
         minimize_to_tray: bool,
-        theme_mode: ThemeMode,
+        appearance: AppearanceSettings,
     ) -> Self {
         Self {
             open: false,
+            tab: SettingsTab::General,
             download_dir: download_dir.to_string_lossy().into_owned(),
             default_connections,
             max_concurrent,
@@ -42,7 +54,8 @@ impl SettingsDialog {
             },
             clipboard_watch,
             minimize_to_tray,
-            theme_mode,
+            original_appearance: appearance.clone(),
+            appearance,
             chrome_ext_id: String::new(),
             native_host_status: None,
             error: None,
@@ -58,12 +71,14 @@ pub struct SavedSettings {
     pub global_speed_limit_bps: u64,
     pub clipboard_watch: bool,
     pub minimize_to_tray: bool,
-    pub theme_mode: ThemeMode,
+    pub appearance: AppearanceSettings,
 }
 
 /// Action returned from the Settings modal dialog.
 pub enum SettingsAction {
+    PreviewAppearance(AppearanceSettings),
     Save(SavedSettings),
+    Cancel(AppearanceSettings),
     InstallNativeHost(Option<String>),
 }
 
@@ -79,104 +94,274 @@ pub fn show_settings(
 
     let mut action = None;
     let mut keep_open = dlg.open;
+    let prev_appearance = dlg.appearance.clone();
 
     egui::Window::new("Settings")
         .open(&mut keep_open)
         .collapsible(false)
         .resizable(false)
-        .default_width(460.0)
+        .default_width(500.0)
         .show(ctx, |ui| {
-            ui.label("Default download folder:");
-            ui.add(egui::TextEdit::singleline(&mut dlg.download_dir).desired_width(420.0));
+            // Tab bar.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (tab, label) in [
+                    (SettingsTab::General, "General"),
+                    (SettingsTab::Appearance, "Appearance"),
+                    (SettingsTab::Browser, "Browser"),
+                ] {
+                    let active = dlg.tab == tab;
+                    let btn = if active {
+                        egui::Button::new(RichText::new(label).strong().color(pal.accent_text))
+                            .fill(pal.accent)
+                            .stroke(Stroke::NONE)
+                    } else {
+                        egui::Button::new(RichText::new(label).color(pal.text_primary))
+                    };
+                    if ui.add(btn).clicked() {
+                        dlg.tab = tab;
+                    }
+                }
+            });
 
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Default connections:");
-                ui.add(egui::Slider::new(&mut dlg.default_connections, 1..=32));
-            });
-
-            ui.horizontal(|ui| {
-                ui.label("Max concurrent downloads:");
-                ui.add(egui::Slider::new(&mut dlg.max_concurrent, 1..=8));
-            });
-
-            ui.horizontal(|ui| {
-                ui.label("Global speed limit (0 / 5M / 10M):");
-                ui.add(egui::TextEdit::singleline(&mut dlg.global_speed_limit).desired_width(90.0));
-            });
-
-            ui.add_space(6.0);
-            ui.checkbox(
-                &mut dlg.clipboard_watch,
-                "Watch clipboard for downloadable URLs (opt-in)",
-            );
-            ui.checkbox(
-                &mut dlg.minimize_to_tray,
-                "Minimize to system tray when closing window",
-            );
-
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Theme:");
-                ui.radio_value(&mut dlg.theme_mode, ThemeMode::Dark, "Dark");
-                ui.radio_value(&mut dlg.theme_mode, ThemeMode::Light, "Light");
-            });
-
-            ui.add_space(8.0);
             ui.separator();
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("BROWSER INTEGRATION")
-                    .small()
-                    .strong()
-                    .color(pal.text_muted),
-            );
-            let ipc_label = match ipc_port {
-                Some(port) => format!("IPC Bridge: Listening on 127.0.0.1:{port}"),
-                None => "IPC Bridge: Unavailable".into(),
-            };
-            ui.label(
-                RichText::new(ipc_label)
-                    .small()
-                    .color(if ipc_port.is_some() {
+            ui.add_space(8.0);
+
+            match dlg.tab {
+                SettingsTab::General => {
+                    ui.label("Default download folder:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut dlg.download_dir)
+                            .desired_width(ui.available_width()),
+                    );
+
+                    ui.add_space(8.0);
+                    egui::Grid::new("general_settings_grid")
+                        .num_columns(2)
+                        .spacing([14.0, 8.0])
+                        .show(ui, |ui| {
+                            ui.label("Default connections:");
+                            ui.add(egui::Slider::new(&mut dlg.default_connections, 1..=32));
+                            ui.end_row();
+
+                            ui.label("Max concurrent downloads:");
+                            ui.add(egui::Slider::new(&mut dlg.max_concurrent, 1..=8));
+                            ui.end_row();
+
+                            ui.label("Global speed limit (0 / 5M / 10M):");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut dlg.global_speed_limit)
+                                    .desired_width(110.0),
+                            );
+                            ui.end_row();
+                        });
+
+                    ui.add_space(8.0);
+                    ui.checkbox(
+                        &mut dlg.clipboard_watch,
+                        "Watch clipboard for downloadable URLs (opt-in)",
+                    );
+                    ui.checkbox(
+                        &mut dlg.minimize_to_tray,
+                        "Minimize to system tray when closing window",
+                    );
+                }
+
+                SettingsTab::Appearance => {
+                    ui.horizontal(|ui| {
+                        ui.label("Theme mode:");
+                        if ui
+                            .selectable_label(dlg.appearance.theme_mode == ThemeMode::Dark, "Dark")
+                            .clicked()
+                        {
+                            dlg.appearance.theme_mode = ThemeMode::Dark;
+                        }
+                        if ui
+                            .selectable_label(
+                                dlg.appearance.theme_mode == ThemeMode::Light,
+                                "Light",
+                            )
+                            .clicked()
+                        {
+                            dlg.appearance.theme_mode = ThemeMode::Light;
+                        }
+                    });
+
+                    ui.add_space(8.0);
+                    ui.label("Accent color:");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for (name, rgb) in ACCENT_PRESETS {
+                            let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                            let selected = dlg.appearance.accent_rgb == *rgb;
+                            let (rect, resp) =
+                                ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
+                            ui.painter().rect_filled(rect, CornerRadius::same(7), color);
+                            if selected {
+                                ui.painter().rect_stroke(
+                                    rect.expand(2.0),
+                                    CornerRadius::same(8),
+                                    Stroke::new(2.0_f32, pal.text_primary),
+                                    egui::StrokeKind::Outside,
+                                );
+                            }
+                            if resp.on_hover_text(*name).clicked() {
+                                dlg.appearance.accent_rgb = *rgb;
+                            }
+                        }
+                        ui.add_space(4.0);
+                        ui.color_edit_button_srgb(&mut dlg.appearance.accent_rgb);
+                    });
+
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Font size:");
+                        ui.add(
+                            egui::Slider::new(&mut dlg.appearance.font_size, 11.0..=20.0)
+                                .step_by(0.5)
+                                .suffix(" px"),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        for (label, val) in [("Small", 12.0), ("Normal", 13.5), ("Large", 16.0)] {
+                            if ui.small_button(label).clicked() {
+                                dlg.appearance.font_size = val;
+                            }
+                        }
+                    });
+
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Button padding X:");
+                        ui.add(
+                            egui::Slider::new(&mut dlg.appearance.button_padding_x, 6.0..=26.0)
+                                .step_by(1.0)
+                                .suffix(" px"),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label("Button padding Y:");
+                        ui.add(
+                            egui::Slider::new(&mut dlg.appearance.button_padding_y, 3.0..=16.0)
+                                .step_by(1.0)
+                                .suffix(" px"),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        for (label, px, py) in [
+                            ("Compact", 8.0, 4.0),
+                            ("Comfortable", 12.0, 6.0),
+                            ("Spacious", 18.0, 9.0),
+                        ] {
+                            if ui.small_button(label).clicked() {
+                                dlg.appearance.button_padding_x = px;
+                                dlg.appearance.button_padding_y = py;
+                            }
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Reset Defaults").clicked() {
+                                dlg.appearance = AppearanceSettings::default();
+                            }
+                        });
+                    });
+
+                    ui.add_space(10.0);
+                    egui::Frame::NONE
+                        .fill(pal.surface_alt)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(8)
+                        .inner_margin(10.0)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new("LIVE PREVIEW")
+                                    .small()
+                                    .strong()
+                                    .color(pal.text_muted),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let _ = ui.add(
+                                    egui::Button::new(
+                                        RichText::new("Primary Button")
+                                            .strong()
+                                            .color(pal.accent_text),
+                                    )
+                                    .fill(pal.accent)
+                                    .stroke(Stroke::NONE),
+                                );
+                                let _ = ui.button("Secondary Button");
+                            });
+                            ui.label(
+                                RichText::new("Sample body text showing your chosen font size.")
+                                    .color(pal.text_muted),
+                            );
+                        });
+                }
+
+                SettingsTab::Browser => {
+                    ui.label(
+                        RichText::new("BROWSER INTEGRATION")
+                            .small()
+                            .strong()
+                            .color(pal.text_muted),
+                    );
+                    let ipc_label = match ipc_port {
+                        Some(port) => format!("IPC Bridge: Listening on 127.0.0.1:{port}"),
+                        None => "IPC Bridge: Unavailable".into(),
+                    };
+                    ui.label(RichText::new(ipc_label).color(if ipc_port.is_some() {
                         pal.completed_seg
                     } else {
                         pal.failed_seg
-                    }),
-            );
-            ui.label(
-                RichText::new("Native Host ID: com.arham.download_manager")
-                    .small()
-                    .color(pal.text_muted),
-            );
-            ui.horizontal(|ui| {
-                ui.label("Extension ID:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut dlg.chrome_ext_id)
-                        .desired_width(220.0)
-                        .hint_text("Chrome/Edge ID (optional)"),
-                );
-                if ui.button("Install Native Host").clicked() {
-                    let ext = dlg.chrome_ext_id.trim();
-                    action = Some(SettingsAction::InstallNativeHost(
-                        (!ext.is_empty()).then(|| ext.to_string()),
-                    ));
+                    }));
+                    ui.label(
+                        RichText::new("Native Host ID: com.arham.download_manager")
+                            .small()
+                            .color(pal.text_muted),
+                    );
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Extension ID:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut dlg.chrome_ext_id)
+                                .desired_width(220.0)
+                                .hint_text("Chrome/Edge ID (optional)"),
+                        );
+                    });
+                    ui.add_space(6.0);
+                    if ui.button("Install Native Host").clicked() {
+                        let ext = dlg.chrome_ext_id.trim();
+                        action = Some(SettingsAction::InstallNativeHost(
+                            (!ext.is_empty()).then(|| ext.to_string()),
+                        ));
+                    }
+                    if let Some(ref status) = dlg.native_host_status {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(status).small().color(pal.accent));
+                    }
                 }
-            });
-            if let Some(ref status) = dlg.native_host_status {
-                ui.label(RichText::new(status).small().color(pal.accent));
             }
 
             if let Some(ref err) = dlg.error {
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 ui.label(RichText::new(err).small().color(pal.failed_seg));
             }
 
-            ui.add_space(10.0);
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button(RichText::new("Save").strong()).clicked() {
+                let save_btn =
+                    egui::Button::new(RichText::new("Save").strong().color(pal.accent_text))
+                        .fill(pal.accent)
+                        .stroke(Stroke::NONE);
+                if ui.add(save_btn).clicked() {
                     match parse_rate(&dlg.global_speed_limit) {
                         Ok(bps) => {
+                            let appearance = dlg.appearance.sanitized();
+                            dlg.original_appearance = appearance.clone();
                             action = Some(SettingsAction::Save(SavedSettings {
                                 download_dir: PathBuf::from(dlg.download_dir.trim()),
                                 default_connections: dlg.default_connections,
@@ -184,7 +369,7 @@ pub fn show_settings(
                                 global_speed_limit_bps: bps,
                                 clipboard_watch: dlg.clipboard_watch,
                                 minimize_to_tray: dlg.minimize_to_tray,
-                                theme_mode: dlg.theme_mode,
+                                appearance,
                             }));
                             dlg.error = None;
                             dlg.open = false;
@@ -193,13 +378,26 @@ pub fn show_settings(
                     }
                 }
                 if ui.button("Cancel").clicked() {
+                    dlg.appearance = dlg.original_appearance.clone();
                     dlg.open = false;
+                    action = Some(SettingsAction::Cancel(dlg.original_appearance.clone()));
                 }
             });
         });
 
-    if !keep_open {
+    if !keep_open && dlg.open {
+        dlg.appearance = dlg.original_appearance.clone();
         dlg.open = false;
+        if action.is_none() {
+            action = Some(SettingsAction::Cancel(dlg.original_appearance.clone()));
+        }
     }
+
+    if action.is_none() && dlg.appearance != prev_appearance {
+        action = Some(SettingsAction::PreviewAppearance(
+            dlg.appearance.sanitized(),
+        ));
+    }
+
     action
 }

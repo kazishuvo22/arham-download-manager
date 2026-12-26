@@ -54,6 +54,8 @@ dependencies = [
  "adm-core",
  "arboard",
  "eframe",
+ "serde",
+ "serde_json",
  "tokio",
  "tray-icon",
 ]

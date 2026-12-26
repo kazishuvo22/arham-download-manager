@@ -4,6 +4,7 @@ mod app;
 mod clipboard;
 mod demo;
 mod icon;
+mod prefs;
 mod theme;
 mod tray;
 mod ui;
