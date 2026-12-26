@@ -120,6 +120,8 @@ cargo build --release --workspace
 # Windows: build portable .zip + graphical Setup.exe + deterministic extension archives
 powershell -ExecutionPolicy Bypass -File packaging/windows/package-windows.ps1
 python packaging/extension/package-extension.py
+# Edge Add-ons Store submission .zip (strips Firefox-only browser_specific_settings)
+python packaging/extension/package-extension.py --target edge
 ```
 
 ```bash
