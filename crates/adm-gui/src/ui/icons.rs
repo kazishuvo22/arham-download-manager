@@ -59,58 +59,65 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
     match kind {
         IconKind::Logo => {
             let rounding = CornerRadius::same((s * 0.22).round().clamp(2.0, 255.0) as u8);
-            painter.rect_filled(rect, rounding, Color32::from_rgb(15, 18, 25));
+            painter.rect_filled(rect, rounding, Color32::from_rgb(245, 247, 250));
             painter.rect_stroke(
                 rect,
                 rounding,
-                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 42)),
+                Stroke::new(1.0_f32, Color32::from_rgb(203, 213, 225)),
                 egui::StrokeKind::Inside,
             );
-            let white = Color32::WHITE;
-            // Geometric "A" with negative-space downward download arrow (6 convex polygons).
+            let ink = Color32::from_rgb(11, 13, 18);
+            // Exact measured "A" with negative-space downward download arrow (7 convex polygons).
             let polys: &[&[(f32, f32)]] = &[
                 // Left-Top (triangle)
-                &[(-0.136, -0.183), (-0.055, 0.070), (-0.245, 0.070)],
+                &[(-0.147, -0.186), (-0.055, 0.006), (-0.240, 0.006)],
+                // Left-Bevel (parallelogram)
+                &[
+                    (-0.2395, 0.005),
+                    (-0.0555, 0.005),
+                    (-0.081, 0.059),
+                    (-0.266, 0.059),
+                ],
                 // Left-Mid (trapezoid)
                 &[
-                    (-0.2446, 0.069),
-                    (-0.150, 0.069),
-                    (-0.029, 0.235),
-                    (-0.317, 0.235),
+                    (-0.2655, 0.058),
+                    (-0.167, 0.058),
+                    (-0.034, 0.236),
+                    (-0.351, 0.236),
                 ],
                 // Left-Foot (parallelogram)
                 &[
-                    (-0.3166, 0.234),
-                    (-0.155, 0.234),
-                    (-0.183, 0.300),
-                    (-0.345, 0.300),
+                    (-0.3505, 0.235),
+                    (-0.166, 0.235),
+                    (-0.194, 0.295),
+                    (-0.380, 0.295),
                 ],
-                // Right-Top (trapezoid)
+                // Right-Top (parallelogram)
                 &[
-                    (-0.063, -0.300),
-                    (0.085, -0.300),
-                    (0.245, 0.070),
-                    (0.055, 0.070),
+                    (-0.095, -0.295),
+                    (0.095, -0.295),
+                    (0.266, 0.059),
+                    (0.076, 0.059),
                 ],
                 // Right-Mid (trapezoid)
                 &[
-                    (0.150, 0.069),
-                    (0.2446, 0.069),
-                    (0.317, 0.235),
-                    (0.029, 0.235),
+                    (0.167, 0.058),
+                    (0.2655, 0.058),
+                    (0.351, 0.236),
+                    (0.034, 0.236),
                 ],
                 // Right-Foot (parallelogram)
                 &[
-                    (0.155, 0.234),
-                    (0.3166, 0.234),
-                    (0.345, 0.300),
-                    (0.183, 0.300),
+                    (0.166, 0.235),
+                    (0.3505, 0.235),
+                    (0.380, 0.295),
+                    (0.194, 0.295),
                 ],
             ];
             for poly in polys {
                 painter.add(Shape::convex_polygon(
                     poly.iter().map(|&(fx, fy)| p(fx, fy)).collect(),
-                    white,
+                    ink,
                     Stroke::NONE,
                 ));
             }

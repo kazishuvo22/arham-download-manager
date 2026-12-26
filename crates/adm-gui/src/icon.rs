@@ -1,42 +1,49 @@
-/// Geometric "A" with negative-space downward download arrow (normalized [0, 1] coords).
-/// Six strictly convex polygons with 0.001 internal overlap on y=0.570 / y=0.735 to prevent seams.
+/// Exact measured "A" with negative-space downward download arrow (normalized [0, 1] coords).
+/// Seven strictly convex polygons with 0.001 internal overlap on cutlines to prevent seams.
 const GLYPH_POLYGONS: &[&[(f32, f32)]] = &[
     // Left-Top (triangle)
-    &[(0.364, 0.317), (0.445, 0.570), (0.255, 0.570)],
+    &[(0.353, 0.314), (0.445, 0.506), (0.260, 0.506)],
+    // Left-Bevel (parallelogram)
+    &[
+        (0.2605, 0.505),
+        (0.4445, 0.505),
+        (0.419, 0.559),
+        (0.234, 0.559),
+    ],
     // Left-Mid (trapezoid)
     &[
-        (0.2554, 0.569),
-        (0.350, 0.569),
-        (0.471, 0.735),
-        (0.183, 0.735),
+        (0.2345, 0.558),
+        (0.333, 0.558),
+        (0.466, 0.736),
+        (0.149, 0.736),
     ],
     // Left-Foot (parallelogram)
     &[
-        (0.1834, 0.734),
-        (0.345, 0.734),
-        (0.317, 0.800),
-        (0.155, 0.800),
+        (0.1495, 0.735),
+        (0.334, 0.735),
+        (0.306, 0.795),
+        (0.120, 0.795),
     ],
-    // Right-Top (trapezoid)
+    // Right-Top (parallelogram)
     &[
-        (0.437, 0.200),
-        (0.585, 0.200),
-        (0.745, 0.570),
-        (0.555, 0.570),
+        (0.405, 0.205),
+        (0.595, 0.205),
+        (0.766, 0.559),
+        (0.576, 0.559),
     ],
     // Right-Mid (trapezoid)
     &[
-        (0.650, 0.569),
-        (0.7446, 0.569),
-        (0.817, 0.735),
-        (0.529, 0.735),
+        (0.667, 0.558),
+        (0.7655, 0.558),
+        (0.851, 0.736),
+        (0.534, 0.736),
     ],
     // Right-Foot (parallelogram)
     &[
-        (0.655, 0.734),
-        (0.8166, 0.734),
-        (0.845, 0.800),
-        (0.683, 0.800),
+        (0.666, 0.735),
+        (0.8505, 0.735),
+        (0.880, 0.795),
+        (0.694, 0.795),
     ],
 ];
 
@@ -73,13 +80,13 @@ fn rounded_box_sdf(nx: f32, ny: f32) -> f32 {
     (dx * dx + dy * dy).sqrt() - CORNER_R
 }
 
-/// Generates a crisp 4x4 supersampled 64x64 RGBA obsidian squircle + white A-chevron icon
+/// Generates a crisp 4x4 supersampled 64x64 RGBA off-white squircle + jet-black A-arrow icon
 /// (zero external image files required).
 pub fn generate_app_icon_rgba() -> (Vec<u8>, u32, u32) {
     const SIZE: usize = 64;
     const SAMPLES: usize = 4;
     const INV_SAMPLES: f32 = 1.0 / ((SAMPLES * SAMPLES) as f32);
-    let border_w = (1.0 / SIZE as f32).max(0.008);
+    let border_w = (1.0 / SIZE as f32).max(0.010);
     let mut rgba = vec![0u8; SIZE * SIZE * 4];
 
     for y in 0..SIZE {
@@ -92,10 +99,10 @@ pub fn generate_app_icon_rgba() -> (Vec<u8>, u32, u32) {
             for sy in 0..SAMPLES {
                 let ny = (y as f32 + (sy as f32 + 0.5) / SAMPLES as f32) / SIZE as f32;
                 let t = ((ny - 0.04) / 0.92).clamp(0.0, 1.0);
-                // Deep obsidian vertical gradient: #181C24 -> #0B0D12
-                let bg_r = 24.0 + (11.0 - 24.0) * t;
-                let bg_g = 28.0 + (13.0 - 28.0) * t;
-                let bg_b = 36.0 + (18.0 - 36.0) * t;
+                // Crisp light off-white vertical gradient: #F8FAFC -> #E9EEF4
+                let bg_r = 248.0 + (233.0 - 248.0) * t;
+                let bg_g = 250.0 + (238.0 - 250.0) * t;
+                let bg_b = 252.0 + (244.0 - 252.0) * t;
 
                 for sx in 0..SAMPLES {
                     let nx = (x as f32 + (sx as f32 + 0.5) / SAMPLES as f32) / SIZE as f32;
@@ -105,14 +112,11 @@ pub fn generate_app_icon_rgba() -> (Vec<u8>, u32, u32) {
                     }
 
                     let (sr, sg, sb) = if in_glyph(nx, ny) {
-                        (255.0, 255.0, 255.0)
+                        // Jet-black mark: #0B0D12
+                        (11.0, 13.0, 18.0)
                     } else if dist >= -border_w {
-                        let a = 0.14;
-                        (
-                            bg_r * (1.0 - a) + 255.0 * a,
-                            bg_g * (1.0 - a) + 255.0 * a,
-                            bg_b * (1.0 - a) + 255.0 * a,
-                        )
+                        // Subtle border: #CBD5E1
+                        (203.0, 213.0, 225.0)
                     } else {
                         (bg_r, bg_g, bg_b)
                     };
@@ -147,23 +151,27 @@ mod tests {
     }
 
     #[test]
-    fn generates_64x64_obsidian_badge_with_white_a_arrow() {
+    fn generates_64x64_light_badge_with_black_a_arrow() {
         let (rgba, w, h) = generate_app_icon_rgba();
         assert_eq!((w, h), (64, 64));
         assert_eq!(rgba.len(), 64 * 64 * 4);
 
         // Outer corner is transparent.
         assert_eq!(pixel(&rgba, w, 0, 0)[3], 0);
-        // Interior badge background is dark obsidian and opaque.
+        // Interior badge background is crisp off-white and opaque.
         let bg = pixel(&rgba, w, 10, 32);
         assert_eq!(bg[3], 255);
-        assert!(bg[0] < 40 && bg[1] < 45 && bg[2] < 55);
-        // Solid white A body pixels.
-        assert_eq!(pixel(&rgba, w, 34, 18), [255, 255, 255, 255]);
-        assert_eq!(pixel(&rgba, w, 22, 42), [255, 255, 255, 255]);
-        // Negative-space downward arrow cutout interior is dark obsidian.
-        let cutout = pixel(&rgba, w, 32, 40);
+        assert!(bg[0] > 220 && bg[1] > 225 && bg[2] > 230);
+        // Solid jet-black A body pixels.
+        let top = pixel(&rgba, w, 34, 18);
+        assert_eq!(top[3], 255);
+        assert!(top[0] < 20 && top[1] < 20 && top[2] < 25);
+        let left = pixel(&rgba, w, 18, 42);
+        assert_eq!(left[3], 255);
+        assert!(left[0] < 20 && left[1] < 20 && left[2] < 25);
+        // Negative-space downward arrow cutout interior is light off-white.
+        let cutout = pixel(&rgba, w, 32, 41);
         assert_eq!(cutout[3], 255);
-        assert!(cutout[0] < 40 && cutout[1] < 45 && cutout[2] < 55);
+        assert!(cutout[0] > 220 && cutout[1] > 225 && cutout[2] > 230);
     }
 }
