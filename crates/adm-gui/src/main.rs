@@ -49,10 +49,22 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
+    let initial_url = std::env::args()
+        .skip(1)
+        .find(|a| a.starts_with("http://") || a.starts_with("https://"));
+
     eframe::run_native(
         "Arham Download Manager",
         options,
-        Box::new(move |cc| Ok(Box::new(AdmApp::new(cc, rt, manager, default_dir)))),
+        Box::new(move |cc| {
+            Ok(Box::new(AdmApp::new(
+                cc,
+                rt,
+                manager,
+                default_dir,
+                initial_url,
+            )))
+        }),
     )
 }
 

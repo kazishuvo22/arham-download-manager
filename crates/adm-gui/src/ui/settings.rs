@@ -29,6 +29,7 @@ pub struct SettingsDialog {
     pub minimize_to_tray: bool,
     pub confirm_remove: bool,
     pub remove_delete_file: bool,
+    pub prompt_on_incoming_link: bool,
     pub show_extension_prompt: bool,
     pub appearance: AppearanceSettings,
     pub original_appearance: AppearanceSettings,
@@ -55,6 +56,7 @@ impl SettingsDialog {
             minimize_to_tray: prefs.minimize_to_tray,
             confirm_remove: prefs.confirm_remove,
             remove_delete_file: prefs.remove_delete_file,
+            prompt_on_incoming_link: prefs.prompt_on_incoming_link,
             show_extension_prompt: !prefs.dismiss_extension_prompt,
             original_appearance: appearance.clone(),
             appearance,
@@ -77,6 +79,7 @@ impl SettingsDialog {
         self.minimize_to_tray = prefs.minimize_to_tray;
         self.confirm_remove = prefs.confirm_remove;
         self.remove_delete_file = prefs.remove_delete_file;
+        self.prompt_on_incoming_link = prefs.prompt_on_incoming_link;
         self.show_extension_prompt = !prefs.dismiss_extension_prompt;
         let appearance = prefs.appearance.sanitized();
         self.original_appearance = appearance.clone();
@@ -95,6 +98,7 @@ pub struct SavedSettings {
     pub minimize_to_tray: bool,
     pub confirm_remove: bool,
     pub remove_delete_file: bool,
+    pub prompt_on_incoming_link: bool,
     pub dismiss_extension_prompt: bool,
     pub appearance: AppearanceSettings,
 }
@@ -232,6 +236,10 @@ pub fn show_settings(
                     ui.checkbox(
                         &mut dlg.remove_delete_file,
                         "Delete downloaded file from disk by default when removing",
+                    );
+                    ui.checkbox(
+                        &mut dlg.prompt_on_incoming_link,
+                        "Show Start Download popup when a link is attached",
                     );
                     ui.checkbox(
                         &mut dlg.show_extension_prompt,
@@ -567,6 +575,7 @@ pub fn show_settings(
                                 minimize_to_tray: dlg.minimize_to_tray,
                                 confirm_remove: dlg.confirm_remove,
                                 remove_delete_file: dlg.remove_delete_file,
+                                prompt_on_incoming_link: dlg.prompt_on_incoming_link,
                                 dismiss_extension_prompt: !dlg.show_extension_prompt,
                                 appearance,
                             }));

@@ -3,6 +3,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Write as StdWrite};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -133,6 +134,15 @@ pub fn default_ipc_endpoint_path() -> PathBuf {
     PathBuf::from(".adm_ipc_endpoint.json")
 }
 
+/// Incoming download handed off from an external client for user confirmation.
+#[derive(Debug, Clone)]
+pub struct IncomingDownload {
+    pub url: String,
+    pub filename: String,
+    pub output_dir: PathBuf,
+    pub config: DownloadConfig,
+}
+
 /// Authenticated loopback TCP server owned by `adm-gui`.
 pub struct IpcServer {
     port: u16,
@@ -149,6 +159,31 @@ impl IpcServer {
         endpoint_path: PathBuf,
         rt: &Handle,
         notify_tx: Option<mpsc::UnboundedSender<String>>,
+    ) -> Result<Self> {
+        Self::start_with_incoming(
+            manager,
+            default_dir,
+            endpoint_path,
+            rt,
+            notify_tx,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Starts the IPC server with an optional confirmation channel for incoming single links
+    /// and a wake callback invoked whenever a link arrives.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_incoming(
+        manager: DownloadManager,
+        default_dir: PathBuf,
+        endpoint_path: PathBuf,
+        rt: &Handle,
+        notify_tx: Option<mpsc::UnboundedSender<String>>,
+        incoming_tx: Option<mpsc::UnboundedSender<IncomingDownload>>,
+        prompt_enabled: Option<Arc<AtomicBool>>,
+        on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Self> {
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         std_listener.set_nonblocking(true)?;
@@ -176,8 +211,13 @@ impl IpcServer {
                 let dir = default_dir.clone();
                 let tok = Arc::clone(&expected_token);
                 let notify = notify_tx.clone();
+                let incoming = incoming_tx.clone();
+                let prompt_flag = prompt_enabled.clone();
+                let wake = on_wake.clone();
                 tokio::spawn(async move {
-                    let _ = handle_client(stream, mgr, dir, &tok, notify).await;
+                    let _ =
+                        handle_client(stream, mgr, dir, &tok, notify, incoming, prompt_flag, wake)
+                            .await;
                 });
             }
         });
@@ -213,12 +253,16 @@ impl Drop for IpcServer {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_client(
     stream: AsyncTcpStream,
     manager: DownloadManager,
     default_dir: PathBuf,
     expected_token: &str,
     notify_tx: Option<mpsc::UnboundedSender<String>>,
+    incoming_tx: Option<mpsc::UnboundedSender<IncomingDownload>>,
+    prompt_enabled: Option<Arc<AtomicBool>>,
+    on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> std::io::Result<()> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = AsyncBufReader::new(read_half);
@@ -238,7 +282,15 @@ async fn handle_client(
                     message: "unauthorized".into(),
                 }
             } else {
-                dispatch_request(env.request, &manager, &default_dir, notify_tx.as_ref())
+                dispatch_request(
+                    env.request,
+                    &manager,
+                    &default_dir,
+                    notify_tx.as_ref(),
+                    incoming_tx.as_ref(),
+                    prompt_enabled.as_deref(),
+                    on_wake.as_deref(),
+                )
             }
         }
         Err(e) => IpcResponse::Error {
@@ -259,6 +311,9 @@ fn dispatch_request(
     manager: &DownloadManager,
     default_dir: &Path,
     notify_tx: Option<&mpsc::UnboundedSender<String>>,
+    incoming_tx: Option<&mpsc::UnboundedSender<IncomingDownload>>,
+    prompt_enabled: Option<&AtomicBool>,
+    on_wake: Option<&(dyn Fn() + Send + Sync)>,
 ) -> IpcResponse {
     match req {
         IpcRequest::Ping => IpcResponse::Pong {
@@ -280,6 +335,13 @@ fn dispatch_request(
             connections,
             output_dir,
         } => {
+            let url = url.trim().to_string();
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                return IpcResponse::Error {
+                    message: format!("URL must start with http:// or https://: {url}"),
+                };
+            }
+
             let mut merged_headers = headers;
             if let Some(ref r) = referrer {
                 if !r.trim().is_empty() {
@@ -300,6 +362,11 @@ fn dispatch_request(
             if let Some(ua) = user_agent.filter(|s| !s.trim().is_empty()) {
                 cfg.user_agent = ua;
             }
+            if let Err(e) = cfg.validate() {
+                return IpcResponse::Error {
+                    message: e.to_string(),
+                };
+            }
 
             let dest_dir = output_dir
                 .filter(|s| !s.trim().is_empty())
@@ -309,10 +376,33 @@ fn dispatch_request(
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| extract_filename(None, &url));
 
+            let should_prompt = incoming_tx.is_some()
+                && prompt_enabled.is_none_or(|flag| flag.load(Ordering::Relaxed));
+            if should_prompt {
+                if let Some(tx) = incoming_tx {
+                    let _ = tx.send(IncomingDownload {
+                        url,
+                        filename: resolved_name.clone(),
+                        output_dir: dest_dir,
+                        config: cfg,
+                    });
+                    if let Some(wake) = on_wake {
+                        wake();
+                    }
+                    return IpcResponse::Enqueued {
+                        download_id: "pending-confirm".into(),
+                        filename: resolved_name,
+                    };
+                }
+            }
+
             match manager.enqueue(url, dest_dir, Some(cfg)) {
                 Ok(id) => {
                     if let Some(tx) = notify_tx {
                         let _ = tx.send(id.clone());
+                    }
+                    if let Some(wake) = on_wake {
+                        wake();
                     }
                     IpcResponse::Enqueued {
                         download_id: id,
@@ -363,6 +453,11 @@ fn dispatch_request(
                     let _ = tx.send(res.clone());
                 }
                 ids.push(res);
+            }
+            if !ids.is_empty() {
+                if let Some(wake) = on_wake {
+                    wake();
+                }
             }
             IpcResponse::BatchEnqueued { download_ids: ids }
         }

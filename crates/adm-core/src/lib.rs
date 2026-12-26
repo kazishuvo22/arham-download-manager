@@ -24,8 +24,8 @@ pub use config::DownloadConfig;
 pub use engine::{generate_download_id, ControlHandle, DownloadEngine, DownloadOutcome};
 pub use error::{AdmError, Result};
 pub use ipc::{
-    default_ipc_endpoint_path, read_endpoint, IpcClient, IpcEndpoint, IpcEnvelope, IpcRequest,
-    IpcResponse, IpcServer,
+    default_ipc_endpoint_path, read_endpoint, IncomingDownload, IpcClient, IpcEndpoint,
+    IpcEnvelope, IpcRequest, IpcResponse, IpcServer,
 };
 pub use probe::{probe_url, ProbeResult};
 pub use queue::{DownloadManager, ManagedDownload};

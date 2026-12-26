@@ -54,6 +54,7 @@ pub struct GuiPrefs {
     pub dismiss_extension_prompt: bool,
     pub confirm_remove: bool,
     pub remove_delete_file: bool,
+    pub prompt_on_incoming_link: bool,
     pub appearance: AppearanceSettings,
 }
 
@@ -69,6 +70,7 @@ impl Default for GuiPrefs {
             dismiss_extension_prompt: false,
             confirm_remove: true,
             remove_delete_file: false,
+            prompt_on_incoming_link: true,
             appearance: AppearanceSettings::default(),
         }
     }
@@ -164,6 +166,7 @@ mod tests {
             dismiss_extension_prompt: false,
             confirm_remove: false,
             remove_delete_file: true,
+            prompt_on_incoming_link: false,
             appearance: AppearanceSettings {
                 theme_mode: ThemeMode::Light,
                 font_size: 15.5,
@@ -182,6 +185,7 @@ mod tests {
         assert!(!decoded.minimize_to_tray);
         assert!(!decoded.confirm_remove);
         assert!(decoded.remove_delete_file);
+        assert!(!decoded.prompt_on_incoming_link);
         assert_eq!(decoded.appearance, original.appearance);
     }
 
@@ -190,5 +194,6 @@ mod tests {
         let decoded: GuiPrefs = serde_json::from_str("{}").unwrap();
         assert!(decoded.confirm_remove);
         assert!(!decoded.remove_delete_file);
+        assert!(decoded.prompt_on_incoming_link);
     }
 }

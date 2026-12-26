@@ -149,3 +149,74 @@ async fn ipc_ping_auth_and_enqueue_with_headers() {
     srv.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn ipc_incoming_prompt_channel_holds_download_for_confirmation() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = unique_dir("incoming_confirm");
+    let db = dir.join("state.db");
+    let ep_path = dir.join("ipc_endpoint.json");
+
+    let mgr = DownloadManager::new(db, 2, DownloadConfig::default(), Handle::current()).unwrap();
+    let (incoming_tx, mut incoming_rx) = mpsc::unbounded_channel();
+    let prompt_enabled = Arc::new(AtomicBool::new(true));
+    let woke = Arc::new(AtomicBool::new(false));
+    let woke_cb = Arc::clone(&woke);
+
+    let server = IpcServer::start_with_incoming(
+        mgr.clone(),
+        dir.clone(),
+        ep_path.clone(),
+        &Handle::current(),
+        None,
+        Some(incoming_tx),
+        Some(prompt_enabled),
+        Some(Arc::new(move || {
+            woke_cb.store(true, Ordering::SeqCst);
+        })),
+    )
+    .unwrap();
+
+    let resp = IpcClient::send(
+        &ep_path,
+        IpcRequest::Enqueue {
+            url: "https://example.com/setup.exe".into(),
+            filename: Some("setup.exe".into()),
+            referrer: Some("https://origin.example/dl".into()),
+            user_agent: Some("AdmBrowserTest/2.0".into()),
+            cookies: Some("auth=abc".into()),
+            headers: vec![],
+            connections: Some(6),
+            output_dir: Some(dir.to_string_lossy().into_owned()),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(resp, IpcResponse::Enqueued { .. }));
+    assert!(woke.load(Ordering::SeqCst), "on_wake callback must fire");
+    assert!(
+        mgr.list_items().is_empty(),
+        "download must wait for confirmation before entering manager"
+    );
+
+    let incoming = incoming_rx.recv().await.unwrap();
+    assert_eq!(incoming.filename, "setup.exe");
+    assert_eq!(incoming.url, "https://example.com/setup.exe");
+    assert_eq!(incoming.config.max_connections, 6);
+    assert_eq!(incoming.config.user_agent, "AdmBrowserTest/2.0");
+    assert!(incoming
+        .config
+        .headers
+        .iter()
+        .any(|(k, v)| k == "Referer" && v == "https://origin.example/dl"));
+    assert!(incoming
+        .config
+        .headers
+        .iter()
+        .any(|(k, v)| k == "Cookie" && v == "auth=abc"));
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

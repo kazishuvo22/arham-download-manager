@@ -371,3 +371,40 @@ async fn queue_manager_restart_completed_and_batch_respects_concurrency() {
     srv.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn queue_manager_enqueue_paused_saves_without_starting_and_resumes_later() {
+    let payload = vec![0x77u8; 256 * 1024];
+    let (addr, srv) = start_range_server(payload, 0).await;
+    let dir = unique_dir("paused_later");
+    let db = dir.join("queue.db");
+
+    let mgr = DownloadManager::new(db, 3, DownloadConfig::default(), Handle::current()).unwrap();
+    let id = mgr
+        .enqueue_paused(format!("{addr}/later.bin"), dir.clone(), None)
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let item = mgr.get_item(&id).unwrap();
+    assert_eq!(item.status, DownloadStatus::Paused);
+    assert_eq!(item.downloaded_bytes, 0);
+    assert_eq!(mgr.active_count(), 0);
+
+    mgr.resume(&id).unwrap();
+    let mut completed = false;
+    for _ in 0..100 {
+        if mgr.get_item(&id).unwrap().status == DownloadStatus::Completed {
+            completed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(completed, "expected download later item to complete");
+    assert_eq!(
+        std::fs::metadata(dir.join("later.bin")).unwrap().len(),
+        256 * 1024
+    );
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -1,15 +1,17 @@
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use adm_core::browser::{
     locate_extension_dir, open_browser_extensions_page, register_firefox_extension, scan_browsers,
     BrowserKind,
 };
+use adm_core::probe::extract_filename;
 use adm_core::{
     default_ipc_endpoint_path, probe_url, DownloadConfig, DownloadEngine, DownloadManager,
-    FileCategory, IpcServer,
+    FileCategory, IncomingDownload, IpcServer,
 };
 use eframe::egui;
 use tokio::runtime::Runtime;
@@ -23,7 +25,8 @@ use crate::tray::{TrayAction, TrayController};
 use crate::ui::dashboard::{self, RowAction};
 use crate::ui::dialogs::{
     self, AddUrlAction, AddUrlDialog, BatchDialog, CompletePopupAction, CompletedNotification,
-    ExtensionSetupAction, ExtensionSetupDialog, RemoveConfirmAction, RemoveConfirmDialog,
+    ExtensionSetupAction, ExtensionSetupDialog, IncomingDownloadAction, IncomingDownloadPrompt,
+    RemoveConfirmAction, RemoveConfirmDialog,
 };
 use crate::ui::format::{open_containing_folder, open_file};
 use crate::ui::inspector::{self, InspectorAction};
@@ -51,6 +54,7 @@ pub struct AdmApp {
     pub primary_selected_id: Option<String>,
     known_completed_ids: HashSet<String>,
     completed_popups: VecDeque<CompletedNotification>,
+    incoming_popups: VecDeque<IncomingDownloadPrompt>,
     pub status_filter: StatusFilter,
     pub category_filter: FileCategory,
     pub search_query: String,
@@ -64,6 +68,8 @@ pub struct AdmApp {
     pub dismiss_extension_prompt: bool,
     pub confirm_remove: bool,
     pub remove_delete_file: bool,
+    pub prompt_on_incoming_link: bool,
+    prompt_on_incoming_flag: Arc<AtomicBool>,
     pub status_toast: Option<String>,
     pub inspector_speed_input: String,
     pub clipboard: ClipboardWatcher,
@@ -71,6 +77,7 @@ pub struct AdmApp {
     pub minimize_to_tray: bool,
     pub ipc_server: Option<IpcServer>,
     ipc_notify_rx: tokio_mpsc::UnboundedReceiver<String>,
+    ipc_incoming_rx: tokio_mpsc::UnboundedReceiver<IncomingDownload>,
     quitting: bool,
 }
 
@@ -80,6 +87,7 @@ impl AdmApp {
         rt: Runtime,
         manager: DownloadManager,
         default_download_dir: PathBuf,
+        initial_url: Option<String>,
     ) -> Self {
         let system_default_download_dir = default_download_dir.clone();
         let prefs = GuiPrefs::load_or_default(default_download_dir);
@@ -94,13 +102,16 @@ impl AdmApp {
         let max_concurrent = manager.max_concurrent();
         let global_limit = manager.global_speed_limit();
         let ipc_endpoint_path = default_ipc_endpoint_path();
+        let native_hwnd = extract_native_hwnd(cc);
         let tray = TrayController::try_new(
             cc.egui_ctx.clone(),
             manager.clone(),
             ipc_endpoint_path.clone(),
-            extract_native_hwnd(cc),
+            native_hwnd,
         );
         let minimize_to_tray = prefs.minimize_to_tray && tray.is_some();
+        let prompt_on_incoming_link = prefs.prompt_on_incoming_link;
+        let prompt_on_incoming_flag = Arc::new(AtomicBool::new(prompt_on_incoming_link));
         let settings_prefs = GuiPrefs {
             download_dir: default_download_dir.clone(),
             default_connections: default_conns,
@@ -111,15 +122,28 @@ impl AdmApp {
             dismiss_extension_prompt: prefs.dismiss_extension_prompt,
             confirm_remove: prefs.confirm_remove,
             remove_delete_file: prefs.remove_delete_file,
+            prompt_on_incoming_link,
             appearance: appearance.clone(),
         };
         let (ipc_notify_tx, ipc_notify_rx) = tokio_mpsc::unbounded_channel();
-        let ipc_server = IpcServer::start(
+        let (ipc_incoming_tx, ipc_incoming_rx) = tokio_mpsc::unbounded_channel();
+        let wake_ctx = cc.egui_ctx.clone();
+        let on_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            crate::tray::restore_native_window(native_hwnd);
+            wake_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            wake_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            wake_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            wake_ctx.request_repaint();
+        });
+        let ipc_server = IpcServer::start_with_incoming(
             manager.clone(),
             default_download_dir.clone(),
             ipc_endpoint_path,
             rt.handle(),
             Some(ipc_notify_tx),
+            Some(ipc_incoming_tx),
+            Some(Arc::clone(&prompt_on_incoming_flag)),
+            Some(on_wake),
         )
         .ok();
 
@@ -141,7 +165,7 @@ impl AdmApp {
             .map(|i| i.id)
             .collect();
 
-        Self {
+        let mut app = Self {
             rt,
             manager,
             system_default_download_dir,
@@ -150,6 +174,7 @@ impl AdmApp {
             primary_selected_id: None,
             known_completed_ids,
             completed_popups: VecDeque::new(),
+            incoming_popups: VecDeque::new(),
             status_filter: StatusFilter::All,
             category_filter: FileCategory::All,
             search_query: String::new(),
@@ -163,6 +188,8 @@ impl AdmApp {
             dismiss_extension_prompt: prefs.dismiss_extension_prompt,
             confirm_remove: prefs.confirm_remove,
             remove_delete_file: prefs.remove_delete_file,
+            prompt_on_incoming_link,
+            prompt_on_incoming_flag,
             status_toast: None,
             inspector_speed_input: "0".into(),
             clipboard: ClipboardWatcher::new(prefs.clipboard_watch),
@@ -170,8 +197,63 @@ impl AdmApp {
             minimize_to_tray,
             ipc_server,
             ipc_notify_rx,
+            ipc_incoming_rx,
             quitting: false,
+        };
+
+        if let Some(url) = initial_url {
+            let filename = extract_filename(None, &url);
+            let cfg = DownloadConfig {
+                max_connections: default_conns,
+                ..Default::default()
+            };
+            app.queue_incoming_link(
+                IncomingDownload {
+                    url,
+                    filename,
+                    output_dir: app.default_download_dir.clone(),
+                    config: cfg,
+                },
+                "Link",
+            );
         }
+
+        app
+    }
+
+    fn queue_incoming_link(&mut self, incoming: IncomingDownload, source_label: &str) {
+        let (tx, rx) = mpsc::channel();
+        let probe_url_str = incoming.url.clone();
+        let probe_headers = incoming.config.headers.clone();
+        let probe_cfg = incoming.config.clone();
+        self.rt.spawn(async move {
+            let res = match DownloadEngine::build_client(&probe_cfg) {
+                Ok(client) => probe_url(&client, &probe_url_str, &probe_headers)
+                    .await
+                    .map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send(res);
+        });
+
+        self.incoming_popups.push_back(IncomingDownloadPrompt {
+            url: incoming.url,
+            filename: incoming.filename,
+            dest_dir: incoming.output_dir.to_string_lossy().into_owned(),
+            connections: incoming.config.max_connections.clamp(1, 32),
+            speed_limit: if incoming.config.speed_limit_bps == 0 {
+                "0".into()
+            } else {
+                format!("{}", incoming.config.speed_limit_bps)
+            },
+            sha256: incoming.config.expected_sha256.clone().unwrap_or_default(),
+            source_label: source_label.into(),
+            base_config: incoming.config,
+            error: None,
+            probing: true,
+            probe_result: None,
+            probe_rx: Some(rx),
+        });
     }
 
     fn current_prefs(&self) -> GuiPrefs {
@@ -185,6 +267,7 @@ impl AdmApp {
             dismiss_extension_prompt: self.dismiss_extension_prompt,
             confirm_remove: self.confirm_remove,
             remove_delete_file: self.remove_delete_file,
+            prompt_on_incoming_link: self.prompt_on_incoming_link,
             appearance: self.appearance.sanitized(),
         }
     }
@@ -314,7 +397,18 @@ impl eframe::App for AdmApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_tray_and_close(ctx);
 
-        // Select and surface downloads handed off from browser extension via local IPC.
+        // Prompt user when a download link is handed off from browser extension via local IPC.
+        while let Ok(incoming) = self.ipc_incoming_rx.try_recv() {
+            self.queue_incoming_link(incoming, "Browser Extension");
+            if let Some(ref tray) = self.tray {
+                tray.restore_window();
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+
+        // Select and surface downloads handed off directly (when confirmation popup is disabled).
         while let Ok(new_id) = self.ipc_notify_rx.try_recv() {
             self.select_single(new_id);
             self.status_toast = Some("Download received from browser extension".into());
@@ -328,11 +422,34 @@ impl eframe::App for AdmApp {
 
         // Opt-in clipboard URL detection.
         if let Some(url) = self.clipboard.poll() {
-            self.add_dialog.open_with_url(
-                url,
-                &self.default_download_dir,
-                self.manager.default_connections(),
-            );
+            if self.prompt_on_incoming_link {
+                let filename = extract_filename(None, &url);
+                let cfg = DownloadConfig {
+                    max_connections: self.manager.default_connections(),
+                    ..Default::default()
+                };
+                self.queue_incoming_link(
+                    IncomingDownload {
+                        url,
+                        filename,
+                        output_dir: self.default_download_dir.clone(),
+                        config: cfg,
+                    },
+                    "Clipboard",
+                );
+            } else {
+                let cfg = DownloadConfig {
+                    max_connections: self.manager.default_connections(),
+                    ..Default::default()
+                };
+                if let Ok(id) =
+                    self.manager
+                        .enqueue(url, self.default_download_dir.clone(), Some(cfg))
+                {
+                    self.select_single(id);
+                    self.status_toast = Some("Started download from clipboard URL".into());
+                }
+            }
             if let Some(ref tray) = self.tray {
                 tray.restore_window();
             }
@@ -694,6 +811,18 @@ impl eframe::App for AdmApp {
                     }
                     Err(e) => self.add_dialog.error = Some(e.to_string()),
                 },
+                AddUrlAction::DownloadLater {
+                    url,
+                    output_dir,
+                    config,
+                } => match self.manager.enqueue_paused(url, output_dir, Some(*config)) {
+                    Ok(id) => {
+                        self.select_single(id);
+                        self.add_dialog.open = false;
+                        self.status_toast = Some("Saved to queue for later".into());
+                    }
+                    Err(e) => self.add_dialog.error = Some(e.to_string()),
+                },
             }
         }
 
@@ -730,6 +859,9 @@ impl eframe::App for AdmApp {
                     self.minimize_to_tray = saved.minimize_to_tray && self.tray.is_some();
                     self.confirm_remove = saved.confirm_remove;
                     self.remove_delete_file = saved.remove_delete_file;
+                    self.prompt_on_incoming_link = saved.prompt_on_incoming_link;
+                    self.prompt_on_incoming_flag
+                        .store(saved.prompt_on_incoming_link, Ordering::Relaxed);
                     self.dismiss_extension_prompt = saved.dismiss_extension_prompt;
                     self.appearance = saved.appearance.sanitized();
                     self.theme_mode = self.appearance.theme_mode;
@@ -754,6 +886,9 @@ impl eframe::App for AdmApp {
                     self.dismiss_extension_prompt = defaults.dismiss_extension_prompt;
                     self.confirm_remove = defaults.confirm_remove;
                     self.remove_delete_file = defaults.remove_delete_file;
+                    self.prompt_on_incoming_link = defaults.prompt_on_incoming_link;
+                    self.prompt_on_incoming_flag
+                        .store(defaults.prompt_on_incoming_link, Ordering::Relaxed);
                     self.appearance = defaults.appearance.sanitized();
                     self.theme_mode = self.appearance.theme_mode;
                     apply_theme(ctx, &self.appearance);
@@ -900,7 +1035,52 @@ impl eframe::App for AdmApp {
             }
         }
 
-        let interval = if active_count > 0 || self.add_dialog.probing {
+        if let Some(incoming_action) =
+            dialogs::show_incoming_download(ctx, &mut self.incoming_popups, pal)
+        {
+            match incoming_action {
+                IncomingDownloadAction::StartNow {
+                    url,
+                    output_dir,
+                    config,
+                } => match self.manager.enqueue(url, output_dir, Some(*config)) {
+                    Ok(id) => {
+                        self.select_single(id);
+                        self.incoming_popups.pop_front();
+                    }
+                    Err(e) => {
+                        if let Some(front) = self.incoming_popups.front_mut() {
+                            front.error = Some(e.to_string());
+                        }
+                    }
+                },
+                IncomingDownloadAction::DownloadLater {
+                    url,
+                    output_dir,
+                    config,
+                } => match self.manager.enqueue_paused(url, output_dir, Some(*config)) {
+                    Ok(id) => {
+                        self.select_single(id);
+                        self.incoming_popups.pop_front();
+                        self.status_toast = Some("Saved to queue for later".into());
+                    }
+                    Err(e) => {
+                        if let Some(front) = self.incoming_popups.front_mut() {
+                            front.error = Some(e.to_string());
+                        }
+                    }
+                },
+                IncomingDownloadAction::Cancel => {
+                    self.incoming_popups.pop_front();
+                }
+                IncomingDownloadAction::CancelAll => {
+                    self.incoming_popups.clear();
+                }
+            }
+        }
+
+        let incoming_probing = self.incoming_popups.front().is_some_and(|p| p.probing);
+        let interval = if active_count > 0 || self.add_dialog.probing || incoming_probing {
             Duration::from_millis(66)
         } else {
             Duration::from_millis(250)

@@ -196,6 +196,26 @@ impl DownloadManager {
         output_dir: PathBuf,
         config_override: Option<DownloadConfig>,
     ) -> Result<String> {
+        self.enqueue_with_mode(url, output_dir, config_override, true)
+    }
+
+    /// Saves a single URL in the download list as `Paused` without starting it immediately.
+    pub fn enqueue_paused(
+        &self,
+        url: String,
+        output_dir: PathBuf,
+        config_override: Option<DownloadConfig>,
+    ) -> Result<String> {
+        self.enqueue_with_mode(url, output_dir, config_override, false)
+    }
+
+    fn enqueue_with_mode(
+        &self,
+        url: String,
+        output_dir: PathBuf,
+        config_override: Option<DownloadConfig>,
+        start_immediately: bool,
+    ) -> Result<String> {
         let url = url.trim().to_string();
         if !url.starts_with("http://") && !url.starts_with("https://") {
             return Err(AdmError::InvalidUrl(format!(
@@ -207,6 +227,11 @@ impl DownloadManager {
         let filename = extract_filename(None, &url);
         let category = FileCategory::from_filename(&filename);
         let now = now_unix_secs();
+        let initial_status = if start_immediately {
+            DownloadStatus::Pending
+        } else {
+            DownloadStatus::Paused
+        };
 
         {
             let mut inner = self.inner.lock().expect("download manager mutex poisoned");
@@ -232,7 +257,7 @@ impl DownloadManager {
                 etag: None,
                 last_modified: None,
                 accept_ranges: false,
-                status: DownloadStatus::Pending,
+                status: initial_status,
                 created_at: now,
                 updated_at: now,
             };
@@ -249,7 +274,7 @@ impl DownloadManager {
                     filename,
                     file_path,
                     category,
-                    status: DownloadStatus::Pending,
+                    status: initial_status,
                     downloaded_bytes: 0,
                     total_bytes: None,
                     speed_bps: 0.0,
@@ -263,7 +288,9 @@ impl DownloadManager {
             );
         }
 
-        self.dispatch_pending();
+        if start_immediately {
+            self.dispatch_pending();
+        }
         Ok(id)
     }
 
