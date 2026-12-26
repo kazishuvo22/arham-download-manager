@@ -98,6 +98,7 @@ impl AdmApp {
             cc.egui_ctx.clone(),
             manager.clone(),
             ipc_endpoint_path.clone(),
+            extract_native_hwnd(cc),
         );
         let minimize_to_tray = prefs.minimize_to_tray && tray.is_some();
         let settings_prefs = GuiPrefs {
@@ -277,6 +278,9 @@ impl AdmApp {
         for action in pending {
             match action {
                 TrayAction::Show => {
+                    if let Some(ref tray) = self.tray {
+                        tray.restore_window();
+                    }
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -314,7 +318,11 @@ impl eframe::App for AdmApp {
         while let Ok(new_id) = self.ipc_notify_rx.try_recv() {
             self.select_single(new_id);
             self.status_toast = Some("Download received from browser extension".into());
+            if let Some(ref tray) = self.tray {
+                tray.restore_window();
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
@@ -325,7 +333,11 @@ impl eframe::App for AdmApp {
                 &self.default_download_dir,
                 self.manager.default_connections(),
             );
+            if let Some(ref tray) = self.tray {
+                tray.restore_window();
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
@@ -359,7 +371,11 @@ impl eframe::App for AdmApp {
                     file_path: item.file_path.clone(),
                     total_bytes: item.total_bytes.unwrap_or(item.downloaded_bytes),
                 });
+                if let Some(ref tray) = self.tray {
+                    tray.restore_window();
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
         }
@@ -536,113 +552,120 @@ impl eframe::App for AdmApp {
             self.primary_selected_id = filtered.first().map(|i| i.id.clone());
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if let Some(row_action) = dashboard::show(
-                ui,
-                &filtered,
-                &self.selected_ids,
-                sel,
-                &mut self.search_query,
-                pal,
-            ) {
-                match row_action {
-                    RowAction::SelectSingle(id) => self.select_single(id),
-                    RowAction::ToggleSelect(id) => {
-                        if !self.selected_ids.insert(id.clone()) {
-                            self.selected_ids.remove(&id);
-                            if self.primary_selected_id.as_deref() == Some(id.as_str()) {
-                                self.primary_selected_id = self.selected_ids.iter().next().cloned();
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(pal.surface)
+                    .inner_margin(egui::Margin::same(12)),
+            )
+            .show(ctx, |ui| {
+                if let Some(row_action) = dashboard::show(
+                    ui,
+                    &filtered,
+                    &self.selected_ids,
+                    sel,
+                    &mut self.search_query,
+                    pal,
+                ) {
+                    match row_action {
+                        RowAction::SelectSingle(id) => self.select_single(id),
+                        RowAction::ToggleSelect(id) => {
+                            if !self.selected_ids.insert(id.clone()) {
+                                self.selected_ids.remove(&id);
+                                if self.primary_selected_id.as_deref() == Some(id.as_str()) {
+                                    self.primary_selected_id =
+                                        self.selected_ids.iter().next().cloned();
+                                }
+                            } else {
+                                self.primary_selected_id = Some(id);
                             }
-                        } else {
-                            self.primary_selected_id = Some(id);
                         }
-                    }
-                    RowAction::SelectRange(target_id) => {
-                        let anchor_pos = self
-                            .primary_selected_id
-                            .as_deref()
-                            .and_then(|aid| filtered.iter().position(|i| i.id == aid));
-                        let target_pos = filtered.iter().position(|i| i.id == target_id);
-                        if let (Some(a), Some(b)) = (anchor_pos, target_pos) {
-                            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                            for item in &filtered[lo..=hi] {
+                        RowAction::SelectRange(target_id) => {
+                            let anchor_pos = self
+                                .primary_selected_id
+                                .as_deref()
+                                .and_then(|aid| filtered.iter().position(|i| i.id == aid));
+                            let target_pos = filtered.iter().position(|i| i.id == target_id);
+                            if let (Some(a), Some(b)) = (anchor_pos, target_pos) {
+                                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                                for item in &filtered[lo..=hi] {
+                                    self.selected_ids.insert(item.id.clone());
+                                }
+                            } else {
+                                self.select_single(target_id);
+                            }
+                        }
+                        RowAction::SelectAllVisible => {
+                            for item in &filtered {
                                 self.selected_ids.insert(item.id.clone());
                             }
-                        } else {
-                            self.select_single(target_id);
-                        }
-                    }
-                    RowAction::SelectAllVisible => {
-                        for item in &filtered {
-                            self.selected_ids.insert(item.id.clone());
-                        }
-                        if self.primary_selected_id.is_none() {
-                            self.primary_selected_id = filtered.first().map(|i| i.id.clone());
-                        }
-                    }
-                    RowAction::ClearSelection => {
-                        self.selected_ids.clear();
-                        self.primary_selected_id = None;
-                    }
-                    RowAction::Resume(id) => {
-                        let _ = self.manager.resume(&id);
-                    }
-                    RowAction::Pause(id) => self.manager.pause(&id),
-                    RowAction::Restart(id) => {
-                        self.known_completed_ids.remove(&id);
-                        let _ = self.manager.restart(&id);
-                    }
-                    RowAction::Cancel(id) => self.manager.cancel(&id),
-                    RowAction::Remove(id) => {
-                        self.request_remove_many(vec![id], &all_items);
-                    }
-                    RowAction::ResumeSelected => {
-                        self.manager.resume_many(&self.selected_ids_vec());
-                    }
-                    RowAction::PauseSelected => {
-                        self.manager.pause_many(&self.selected_ids_vec());
-                    }
-                    RowAction::RestartSelected => {
-                        let ids = self.selected_ids_vec();
-                        for id in &ids {
-                            self.known_completed_ids.remove(id);
-                        }
-                        self.manager.restart_many(&ids);
-                    }
-                    RowAction::CancelSelected => {
-                        self.manager.cancel_many(&self.selected_ids_vec());
-                    }
-                    RowAction::RemoveSelected => {
-                        let ids = self.selected_ids_vec();
-                        self.request_remove_many(ids, &all_items);
-                    }
-                    RowAction::OpenFile(path) => open_file(&path),
-                    RowAction::OpenFolder(path) => open_containing_folder(&path),
-                    RowAction::CopyUrl(url) => self.copy_to_clipboard(&url),
-                    RowAction::OpenAddUrl => {
-                        self.add_dialog.open_with_url(
-                            String::new(),
-                            &self.default_download_dir,
-                            self.manager.default_connections(),
-                        );
-                    }
-                    RowAction::StartDemo => {
-                        match demo::start_demo_download(
-                            self.rt.handle(),
-                            &self.manager,
-                            &self.default_download_dir,
-                        ) {
-                            Ok(id) => {
-                                self.select_single(id);
-                                self.status_toast =
-                                    Some("Started 16 MiB 8-thread local demo".into());
+                            if self.primary_selected_id.is_none() {
+                                self.primary_selected_id = filtered.first().map(|i| i.id.clone());
                             }
-                            Err(e) => self.status_toast = Some(e),
+                        }
+                        RowAction::ClearSelection => {
+                            self.selected_ids.clear();
+                            self.primary_selected_id = None;
+                        }
+                        RowAction::Resume(id) => {
+                            let _ = self.manager.resume(&id);
+                        }
+                        RowAction::Pause(id) => self.manager.pause(&id),
+                        RowAction::Restart(id) => {
+                            self.known_completed_ids.remove(&id);
+                            let _ = self.manager.restart(&id);
+                        }
+                        RowAction::Cancel(id) => self.manager.cancel(&id),
+                        RowAction::Remove(id) => {
+                            self.request_remove_many(vec![id], &all_items);
+                        }
+                        RowAction::ResumeSelected => {
+                            self.manager.resume_many(&self.selected_ids_vec());
+                        }
+                        RowAction::PauseSelected => {
+                            self.manager.pause_many(&self.selected_ids_vec());
+                        }
+                        RowAction::RestartSelected => {
+                            let ids = self.selected_ids_vec();
+                            for id in &ids {
+                                self.known_completed_ids.remove(id);
+                            }
+                            self.manager.restart_many(&ids);
+                        }
+                        RowAction::CancelSelected => {
+                            self.manager.cancel_many(&self.selected_ids_vec());
+                        }
+                        RowAction::RemoveSelected => {
+                            let ids = self.selected_ids_vec();
+                            self.request_remove_many(ids, &all_items);
+                        }
+                        RowAction::OpenFile(path) => open_file(&path),
+                        RowAction::OpenFolder(path) => open_containing_folder(&path),
+                        RowAction::CopyUrl(url) => self.copy_to_clipboard(&url),
+                        RowAction::OpenAddUrl => {
+                            self.add_dialog.open_with_url(
+                                String::new(),
+                                &self.default_download_dir,
+                                self.manager.default_connections(),
+                            );
+                        }
+                        RowAction::StartDemo => {
+                            match demo::start_demo_download(
+                                self.rt.handle(),
+                                &self.manager,
+                                &self.default_download_dir,
+                            ) {
+                                Ok(id) => {
+                                    self.select_single(id);
+                                    self.status_toast =
+                                        Some("Started 16 MiB 8-thread local demo".into());
+                                }
+                                Err(e) => self.status_toast = Some(e),
+                            }
                         }
                     }
                 }
-            }
-        });
+            });
 
         if let Some(add_action) = dialogs::show_add_url(ctx, &mut self.add_dialog, pal) {
             match add_action {
@@ -889,6 +912,22 @@ impl eframe::App for AdmApp {
         self.manager.pause_all();
         self.tray = None;
         self.ipc_server = None;
+    }
+}
+
+fn extract_native_hwnd(cc: &eframe::CreationContext<'_>) -> Option<isize> {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        match cc.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+            _ => None,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cc;
+        None
     }
 }
 

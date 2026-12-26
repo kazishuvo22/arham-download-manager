@@ -4,7 +4,7 @@ use adm_core::browser::BrowserStatus;
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, Vec2};
 
 use crate::prefs::{AppearanceSettings, GuiPrefs};
-use crate::theme::{Palette, ThemeMode, ACCENT_PRESETS};
+use crate::theme::{input_margin, Palette, ThemeMode, ACCENT_PRESETS};
 use crate::ui::format::parse_rate;
 use crate::ui::icons::{paint_icon, IconKind};
 
@@ -125,45 +125,62 @@ pub fn show_settings(
     let mut keep_open = dlg.open;
     let prev_appearance = dlg.appearance.clone();
 
+    let screen = ctx.screen_rect().size();
+    let max_body_h = (screen.y - 180.0).max(160.0);
+
     egui::Window::new("Settings")
         .open(&mut keep_open)
         .collapsible(false)
         .resizable(false)
         .default_width(500.0)
+        .max_size(screen - Vec2::splat(24.0))
         .show(ctx, |ui| {
-            // Tab bar.
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                for (tab, label) in [
-                    (SettingsTab::General, "General"),
-                    (SettingsTab::Appearance, "Appearance"),
-                    (SettingsTab::Browser, "Browser"),
-                    (SettingsTab::About, "About"),
-                ] {
-                    let active = dlg.tab == tab;
-                    let btn = if active {
-                        egui::Button::new(RichText::new(label).strong().color(pal.accent_text))
-                            .fill(pal.accent)
-                            .stroke(Stroke::NONE)
-                    } else {
-                        egui::Button::new(RichText::new(label).color(pal.text_primary))
-                    };
-                    if ui.add(btn).clicked() {
-                        dlg.tab = tab;
-                    }
-                }
-            });
+            // Horizontally scrollable tab bar.
+            egui::ScrollArea::horizontal()
+                .id_salt("settings_tabs_scroll")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for (tab, label) in [
+                            (SettingsTab::General, "General"),
+                            (SettingsTab::Appearance, "Appearance"),
+                            (SettingsTab::Browser, "Browser"),
+                            (SettingsTab::About, "About"),
+                        ] {
+                            let active = dlg.tab == tab;
+                            let btn = if active {
+                                egui::Button::new(
+                                    RichText::new(label).strong().color(pal.accent_text),
+                                )
+                                .fill(pal.accent)
+                                .stroke(Stroke::NONE)
+                            } else {
+                                egui::Button::new(RichText::new(label).color(pal.text_primary))
+                            };
+                            if ui.add(btn).clicked() {
+                                dlg.tab = tab;
+                            }
+                        }
+                    });
+                });
 
             ui.add_space(6.0);
             ui.separator();
             ui.add_space(8.0);
 
+            egui::ScrollArea::both()
+                .id_salt("settings_body_scroll")
+                .max_height(max_body_h)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
             match dlg.tab {
                 SettingsTab::General => {
                     ui.label("Default download folder:");
                     ui.add(
                         egui::TextEdit::singleline(&mut dlg.download_dir)
-                            .desired_width(ui.available_width()),
+                            .desired_width(ui.available_width())
+                            .margin(input_margin()),
                     );
 
                     ui.add_space(8.0);
@@ -182,7 +199,8 @@ pub fn show_settings(
                             ui.label("Global speed limit (0 / 5M / 10M):");
                             ui.add(
                                 egui::TextEdit::singleline(&mut dlg.global_speed_limit)
-                                    .desired_width(110.0),
+                                    .desired_width(110.0)
+                                    .margin(input_margin()),
                             );
                             ui.end_row();
                         });
@@ -324,7 +342,7 @@ pub fn show_settings(
                         .fill(pal.surface_alt)
                         .stroke(Stroke::new(1.0_f32, pal.border))
                         .corner_radius(8)
-                        .inner_margin(10.0)
+                        .inner_margin(egui::Margin::same(14))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
@@ -380,6 +398,7 @@ pub fn show_settings(
                         ui.add(
                             egui::TextEdit::singleline(&mut dlg.chrome_ext_id)
                                 .desired_width(220.0)
+                                .margin(input_margin())
                                 .hint_text("Chrome/Edge ID (optional)"),
                         );
                     });
@@ -430,7 +449,7 @@ pub fn show_settings(
                         .fill(pal.surface_alt)
                         .stroke(Stroke::new(1.0_f32, pal.border))
                         .corner_radius(10)
-                        .inner_margin(14.0)
+                        .inner_margin(egui::Margin::same(16))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
@@ -519,6 +538,7 @@ pub fn show_settings(
                         });
                 }
             }
+                });
 
             if let Some(ref err) = dlg.error {
                 ui.add_space(6.0);

@@ -7,7 +7,7 @@ use adm_core::browser::BrowserStatus;
 use adm_core::{DownloadConfig, ProbeResult};
 use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
 
-use crate::theme::Palette;
+use crate::theme::{input_margin, Palette};
 use crate::ui::format::{format_bytes, parse_rate};
 use crate::ui::icons::{icon_button, paint_icon, primary_icon_button, IconKind};
 
@@ -94,90 +94,113 @@ pub fn show_add_url(
     let mut action = None;
     let mut keep_open = dlg.open;
 
+    let screen = ctx.screen_rect().size();
+    let max_body_h = (screen.y - 160.0).max(140.0);
+
     egui::Window::new("Add Download URL")
         .open(&mut keep_open)
         .collapsible(false)
         .resizable(false)
         .default_width(520.0)
+        .max_size(screen - egui::Vec2::splat(24.0))
         .show(ctx, |ui| {
-            ui.label("Download URL:");
-            ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut dlg.url)
-                        .desired_width(390.0)
-                        .hint_text("https://example.com/file.zip"),
-                );
-                let btn = ui.add_enabled(
-                    !dlg.probing && !dlg.url.trim().is_empty(),
-                    egui::Button::new(if dlg.probing { "Probing..." } else { "Inspect" }),
-                );
-                if btn.clicked() {
-                    dlg.probing = true;
-                    dlg.error = None;
-                    dlg.probe_result = None;
-                    action = Some(AddUrlAction::Inspect(dlg.url.trim().to_string()));
-                }
-            });
+            egui::ScrollArea::both()
+                .id_salt("add_url_body_scroll")
+                .max_height(max_body_h)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.label("Download URL:");
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut dlg.url)
+                                .desired_width(390.0)
+                                .margin(input_margin())
+                                .hint_text("https://example.com/file.zip"),
+                        );
+                        let btn = ui.add_enabled(
+                            !dlg.probing && !dlg.url.trim().is_empty(),
+                            egui::Button::new(if dlg.probing { "Probing..." } else { "Inspect" }),
+                        );
+                        if btn.clicked() {
+                            dlg.probing = true;
+                            dlg.error = None;
+                            dlg.probe_result = None;
+                            action = Some(AddUrlAction::Inspect(dlg.url.trim().to_string()));
+                        }
+                    });
 
-            if let Some(ref probe) = dlg.probe_result {
-                ui.add_space(4.0);
-                egui::Frame::NONE
-                    .fill(pal.surface_alt)
-                    .stroke(egui::Stroke::new(1.0_f32, pal.border))
-                    .corner_radius(5)
-                    .inner_margin(8.0)
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(format!("File: {}", probe.filename)).strong());
-                        let size_str = probe
-                            .total_size
-                            .map(format_bytes)
-                            .unwrap_or_else(|| "Unknown".into());
-                        let range_str = if probe.accept_ranges {
-                            "Supported (multi-thread)"
-                        } else {
-                            "Not supported (single-stream)"
-                        };
-                        ui.label(
-                            RichText::new(format!("Size: {size_str}  |  Ranges: {range_str}"))
-                                .small()
-                                .color(pal.text_muted),
+                    if let Some(ref probe) = dlg.probe_result {
+                        ui.add_space(6.0);
+                        egui::Frame::NONE
+                            .fill(pal.surface_alt)
+                            .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                            .corner_radius(8)
+                            .inner_margin(egui::Margin::same(12))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!("File: {}", probe.filename)).strong(),
+                                );
+                                let size_str = probe
+                                    .total_size
+                                    .map(format_bytes)
+                                    .unwrap_or_else(|| "Unknown".into());
+                                let range_str = if probe.accept_ranges {
+                                    "Supported (multi-thread)"
+                                } else {
+                                    "Not supported (single-stream)"
+                                };
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Size: {size_str}  |  Ranges: {range_str}"
+                                    ))
+                                    .small()
+                                    .color(pal.text_muted),
+                                );
+                            });
+                    }
+
+                    ui.add_space(6.0);
+                    ui.label("Save to folder:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut dlg.dest_dir)
+                            .desired_width(480.0)
+                            .margin(input_margin()),
+                    );
+
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Connections:");
+                        ui.add(egui::Slider::new(&mut dlg.connections, 1..=32));
+                        ui.add_space(12.0);
+                        ui.label("Speed limit:");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut dlg.speed_limit)
+                                .desired_width(80.0)
+                                .margin(input_margin())
+                                .hint_text("0 / 5M"),
                         );
                     });
-            }
 
-            ui.add_space(6.0);
-            ui.label("Save to folder:");
-            ui.add(egui::TextEdit::singleline(&mut dlg.dest_dir).desired_width(480.0));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label("Expected SHA-256 (optional):");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut dlg.sha256)
+                                .desired_width(290.0)
+                                .margin(input_margin())
+                                .hint_text("64-char hex digest"),
+                        );
+                    });
 
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Connections:");
-                ui.add(egui::Slider::new(&mut dlg.connections, 1..=32));
-                ui.add_space(12.0);
-                ui.label("Speed limit:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut dlg.speed_limit)
-                        .desired_width(80.0)
-                        .hint_text("0 / 5M"),
-                );
-            });
-
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label("Expected SHA-256 (optional):");
-                ui.add(
-                    egui::TextEdit::singleline(&mut dlg.sha256)
-                        .desired_width(290.0)
-                        .hint_text("64-char hex digest"),
-                );
-            });
-
-            if let Some(ref err) = dlg.error {
-                ui.add_space(4.0);
-                ui.label(RichText::new(err).small().color(pal.failed_seg));
-            }
+                    if let Some(ref err) = dlg.error {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(err).small().color(pal.failed_seg));
+                    }
+                });
 
             ui.add_space(10.0);
+            ui.separator();
+            ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui
                     .button(RichText::new("Start Download").strong())
@@ -258,41 +281,60 @@ pub fn show_batch(
     let mut result = None;
     let mut keep_open = dlg.open;
 
+    let screen = ctx.screen_rect().size();
+    let max_body_h = (screen.y - 160.0).max(140.0);
+
     egui::Window::new("Batch URL Import")
         .open(&mut keep_open)
         .collapsible(false)
         .resizable(true)
         .default_width(520.0)
+        .max_size(screen - egui::Vec2::splat(24.0))
         .show(ctx, |ui| {
-            ui.label("Paste one HTTP/HTTPS URL per line:");
-            egui::ScrollArea::vertical()
-                .max_height(180.0)
+            let mut count = 0usize;
+            egui::ScrollArea::both()
+                .id_salt("batch_body_scroll")
+                .max_height(max_body_h)
+                .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut dlg.text)
-                            .desired_rows(8)
-                            .desired_width(f32::INFINITY)
-                            .hint_text(
-                                "https://example.com/file1.zip\nhttps://example.com/file2.iso",
-                            ),
+                    ui.label("Paste one HTTP/HTTPS URL per line:");
+                    egui::ScrollArea::vertical()
+                        .id_salt("batch_urls_text_scroll")
+                        .max_height(180.0)
+                        .show(ui, |ui| {
+                            ui.add(
+                                egui::TextEdit::multiline(&mut dlg.text)
+                                    .desired_rows(8)
+                                    .desired_width(f32::INFINITY)
+                                    .margin(input_margin())
+                                    .hint_text(
+                                        "https://example.com/file1.zip\nhttps://example.com/file2.iso",
+                                    ),
+                            );
+                        });
+
+                    count = dlg.extracted_urls().len();
+                    ui.label(
+                        RichText::new(format!("{count} valid URLs detected"))
+                            .small()
+                            .color(pal.text_muted),
                     );
+
+                    ui.add_space(6.0);
+                    ui.label("Save to folder:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut dlg.dest_dir)
+                            .desired_width(480.0)
+                            .margin(input_margin()),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label("Connections per download:");
+                        ui.add(egui::Slider::new(&mut dlg.connections, 1..=32));
+                    });
                 });
 
-            let count = dlg.extracted_urls().len();
-            ui.label(
-                RichText::new(format!("{count} valid URLs detected"))
-                    .small()
-                    .color(pal.text_muted),
-            );
-
-            ui.add_space(6.0);
-            ui.label("Save to folder:");
-            ui.add(egui::TextEdit::singleline(&mut dlg.dest_dir).desired_width(480.0));
-            ui.horizontal(|ui| {
-                ui.label("Connections per download:");
-                ui.add(egui::Slider::new(&mut dlg.connections, 1..=32));
-            });
-
+            ui.add_space(10.0);
+            ui.separator();
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui
@@ -366,12 +408,21 @@ pub fn show_extension_setup(
     let mut action = None;
     let mut keep_open = dlg.open;
 
+    let screen = ctx.screen_rect().size();
+    let max_body_h = (screen.y - 160.0).max(140.0);
+
     egui::Window::new("Add Browser Extension")
         .open(&mut keep_open)
         .collapsible(false)
         .resizable(false)
         .default_width(520.0)
+        .max_size(screen - egui::Vec2::splat(24.0))
         .show(ctx, |ui| {
+            egui::ScrollArea::both()
+                .id_salt("ext_setup_body_scroll")
+                .max_height(max_body_h)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
             ui.label(
                 RichText::new(
                     "Install the Arham Download Manager extension in your browsers for automatic download interception and media/HLS capture.",
@@ -398,7 +449,7 @@ pub fn show_extension_setup(
                         .fill(pal.surface_alt)
                         .stroke(Stroke::new(1.0_f32, pal.border))
                         .corner_radius(8)
-                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .inner_margin(egui::Margin::symmetric(14, 10))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.horizontal(|ui| {
@@ -526,6 +577,7 @@ pub fn show_extension_setup(
                 ui.add_space(6.0);
                 ui.label(RichText::new(msg).small().color(pal.accent));
             }
+                });
 
             ui.add_space(12.0);
             ui.separator();
@@ -609,58 +661,77 @@ pub fn show_remove_confirm(
         "Remove Downloads"
     };
 
+    let screen = ctx.screen_rect().size();
+
     egui::Window::new(title)
         .open(&mut keep_open)
         .collapsible(false)
         .resizable(false)
         .default_width(450.0)
+        .max_size(screen - egui::Vec2::splat(24.0))
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let (icon_rect, _) =
-                    ui.allocate_exact_size(egui::Vec2::splat(26.0), egui::Sense::hover());
-                let icon_color = if dlg.delete_from_disk {
-                    pal.failed_seg
-                } else {
-                    pal.retrying_seg
-                };
-                paint_icon(ui.painter(), icon_rect, IconKind::Alert, icon_color);
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    if count == 1 {
-                        let name = dlg.filenames.first().map(|s| s.as_str()).unwrap_or("");
-                        ui.label(
-                            RichText::new(format!("Remove \"{name}\" from the download list?"))
-                                .strong()
-                                .color(pal.text_primary),
-                        );
-                        if let Some(p) = dlg.file_paths.first().filter(|p| !p.as_os_str().is_empty())
-                        {
-                            ui.label(
-                                RichText::new(p.display().to_string())
-                                    .small()
-                                    .color(pal.text_muted),
-                            );
-                        }
-                    } else {
-                        ui.label(
-                            RichText::new(format!(
-                                "Remove {count} selected downloads from the list?"
-                            ))
-                            .strong()
-                            .color(pal.text_primary),
-                        );
-                        let preview: Vec<&str> =
-                            dlg.filenames.iter().take(3).map(|s| s.as_str()).collect();
-                        let extra = count.saturating_sub(preview.len());
-                        let summary = if extra > 0 {
-                            format!("{}, and {extra} more", preview.join(", "))
+            egui::ScrollArea::both()
+                .id_salt("remove_confirm_body_scroll")
+                .max_height((screen.y - 160.0).max(120.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+            egui::Frame::NONE
+                .fill(pal.surface_alt)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .corner_radius(8)
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(egui::Vec2::splat(26.0), egui::Sense::hover());
+                        let icon_color = if dlg.delete_from_disk {
+                            pal.failed_seg
                         } else {
-                            preview.join(", ")
+                            pal.retrying_seg
                         };
-                        ui.label(RichText::new(summary).small().color(pal.text_muted));
-                    }
+                        paint_icon(ui.painter(), icon_rect, IconKind::Alert, icon_color);
+                        ui.add_space(6.0);
+                        ui.vertical(|ui| {
+                            if count == 1 {
+                                let name = dlg.filenames.first().map(|s| s.as_str()).unwrap_or("");
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Remove \"{name}\" from the download list?"
+                                    ))
+                                    .strong()
+                                    .color(pal.text_primary),
+                                );
+                                if let Some(p) =
+                                    dlg.file_paths.first().filter(|p| !p.as_os_str().is_empty())
+                                {
+                                    ui.label(
+                                        RichText::new(p.display().to_string())
+                                            .small()
+                                            .color(pal.text_muted),
+                                    );
+                                }
+                            } else {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Remove {count} selected downloads from the list?"
+                                    ))
+                                    .strong()
+                                    .color(pal.text_primary),
+                                );
+                                let preview: Vec<&str> =
+                                    dlg.filenames.iter().take(3).map(|s| s.as_str()).collect();
+                                let extra = count.saturating_sub(preview.len());
+                                let summary = if extra > 0 {
+                                    format!("{}, and {extra} more", preview.join(", "))
+                                } else {
+                                    preview.join(", ")
+                                };
+                                ui.label(RichText::new(summary).small().color(pal.text_muted));
+                            }
+                        });
+                    });
                 });
-            });
 
             ui.add_space(12.0);
             let disk_label = if count == 1 {
@@ -680,6 +751,7 @@ pub fn show_remove_confirm(
             }
             ui.add_space(4.0);
             ui.checkbox(&mut dlg.dont_ask_again, "Don't ask me again");
+                });
 
             ui.add_space(12.0);
             ui.separator();
@@ -751,6 +823,8 @@ pub fn show_download_complete(
         "Download Complete".into()
     };
 
+    let screen = ctx.screen_rect().size();
+
     egui::Window::new(title)
         .id(egui::Id::new("adm_download_complete_popup"))
         .open(&mut keep_open)
@@ -758,47 +832,66 @@ pub fn show_download_complete(
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .default_width(450.0)
+        .max_size(screen - egui::Vec2::splat(24.0))
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let (badge, _) =
-                    ui.allocate_exact_size(egui::Vec2::splat(36.0), egui::Sense::hover());
-                let tint = Color32::from_rgba_unmultiplied(
-                    pal.completed_seg.r(),
-                    pal.completed_seg.g(),
-                    pal.completed_seg.b(),
-                    42,
-                );
-                ui.painter()
-                    .rect_filled(badge, CornerRadius::same(10), tint);
-                paint_icon(
-                    ui.painter(),
-                    badge.shrink(8.0),
-                    IconKind::Check,
-                    pal.completed_seg,
-                );
-                ui.add_space(8.0);
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(&item.filename)
-                            .strong()
-                            .color(pal.text_primary),
-                    );
-                    ui.label(
-                        RichText::new(format!("Size: {}", format_bytes(item.total_bytes)))
-                            .small()
-                            .color(pal.completed_seg),
-                    );
+            egui::ScrollArea::both()
+                .id_salt("complete_popup_body_scroll")
+                .max_height((screen.y - 160.0).max(120.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Frame::NONE
+                        .fill(pal.surface_alt)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::same(12))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let (badge, _) = ui.allocate_exact_size(
+                                    egui::Vec2::splat(36.0),
+                                    egui::Sense::hover(),
+                                );
+                                let tint = Color32::from_rgba_unmultiplied(
+                                    pal.completed_seg.r(),
+                                    pal.completed_seg.g(),
+                                    pal.completed_seg.b(),
+                                    42,
+                                );
+                                ui.painter()
+                                    .rect_filled(badge, CornerRadius::same(10), tint);
+                                paint_icon(
+                                    ui.painter(),
+                                    badge.shrink(8.0),
+                                    IconKind::Check,
+                                    pal.completed_seg,
+                                );
+                                ui.add_space(8.0);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new(&item.filename)
+                                            .strong()
+                                            .color(pal.text_primary),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Size: {}",
+                                            format_bytes(item.total_bytes)
+                                        ))
+                                        .small()
+                                        .color(pal.completed_seg),
+                                    );
+                                });
+                            });
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(item.file_path.display().to_string())
+                                    .small()
+                                    .color(pal.text_muted),
+                            );
+                        });
                 });
-            });
 
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(item.file_path.display().to_string())
-                    .small()
-                    .color(pal.text_muted),
-            );
-
-            ui.add_space(14.0);
+            ui.add_space(12.0);
             ui.separator();
             ui.add_space(8.0);
             ui.horizontal(|ui| {

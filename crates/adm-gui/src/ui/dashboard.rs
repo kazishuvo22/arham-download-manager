@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use adm_core::{DownloadStatus, ManagedDownload};
 use eframe::egui::{self, CornerRadius, RichText, Stroke, Vec2};
 
-use crate::theme::Palette;
+use crate::theme::{input_margin, Palette};
 use crate::ui::format::{format_bytes, format_eta, format_speed};
 use crate::ui::icons::{icon_button, paint_icon, primary_icon_button, status_pill, IconKind};
 use crate::ui::toolbar::SelectionSummary;
@@ -44,80 +44,104 @@ pub fn show(
 ) -> Option<RowAction> {
     let mut action = None;
 
-    ui.add_space(4.0);
-    // Search & count bar inside a subtle card header.
-    ui.horizontal(|ui| {
-        let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
-        paint_icon(ui.painter(), icon_rect, IconKind::Search, pal.text_muted);
-        ui.add(
-            egui::TextEdit::singleline(search_query)
-                .desired_width(300.0)
-                .hint_text("Search filename or URL..."),
-        );
-        if !search_query.is_empty() && ui.small_button("Clear").clicked() {
-            search_query.clear();
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                RichText::new(format!("{} items", items.len()))
-                    .small()
-                    .color(pal.text_muted),
-            );
-            if !selected_ids.is_empty() {
-                if ui.small_button("Clear sel").clicked() {
-                    action = Some(RowAction::ClearSelection);
+    ui.add_space(2.0);
+    // Search & count bar inside a horizontally scrollable row so nothing overlaps when narrow.
+    let avail = ui.available_width();
+    let search_w = (avail - 200.0).clamp(150.0, 320.0);
+    egui::ScrollArea::horizontal()
+        .id_salt("dashboard_search_scroll")
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (icon_rect, _) =
+                    ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                paint_icon(ui.painter(), icon_rect, IconKind::Search, pal.text_muted);
+                ui.add(
+                    egui::TextEdit::singleline(search_query)
+                        .desired_width(search_w)
+                        .margin(input_margin())
+                        .hint_text("Search filename or URL..."),
+                );
+                if !search_query.is_empty() && ui.small_button("Clear").clicked() {
+                    search_query.clear();
+                }
+
+                let spacer = (ui.available_width() - 150.0).max(12.0);
+                ui.add_space(spacer);
+
+                if !selected_ids.is_empty() {
+                    ui.label(
+                        RichText::new(format!("{} selected", selected_ids.len()))
+                            .small()
+                            .strong()
+                            .color(pal.accent),
+                    );
+                    if ui.small_button("Clear sel").clicked() {
+                        action = Some(RowAction::ClearSelection);
+                    }
                 }
                 ui.label(
-                    RichText::new(format!("{} selected", selected_ids.len()))
+                    RichText::new(format!("{} items", items.len()))
                         .small()
-                        .strong()
-                        .color(pal.accent),
+                        .color(pal.text_muted),
                 );
-            }
+            });
         });
-    });
 
-    ui.add_space(8.0);
+    ui.add_space(10.0);
 
     if items.is_empty() {
-        ui.add_space(36.0);
-        ui.vertical_centered(|ui| {
-            egui::Frame::NONE
-                .fill(pal.surface_alt)
-                .stroke(Stroke::new(1.0_f32, pal.border))
-                .corner_radius(12)
-                .inner_margin(egui::Margin::symmetric(36, 32))
-                .show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        let (badge, _) =
-                            ui.allocate_exact_size(Vec2::splat(56.0), egui::Sense::hover());
-                        paint_icon(ui.painter(), badge, IconKind::Logo, pal.accent);
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new("Ready for super-fast downloads")
-                                .heading()
-                                .strong()
-                                .color(pal.text_primary),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(
-                            RichText::new("Paste a link or try the built-in 8-thread 16 MiB demo.")
-                                .color(pal.text_muted),
-                        );
-                        ui.add_space(16.0);
-                        ui.horizontal(|ui| {
-                            if primary_icon_button(ui, IconKind::Plus, "Add URL", true, pal)
-                                .clicked()
-                            {
-                                action = Some(RowAction::OpenAddUrl);
-                            }
-                            if icon_button(ui, IconKind::Bolt, "Demo 16 MiB", true, pal).clicked() {
-                                action = Some(RowAction::StartDemo);
-                            }
+        egui::ScrollArea::both()
+            .id_salt("dashboard_empty_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_space(20.0);
+                ui.vertical_centered(|ui| {
+                    egui::Frame::NONE
+                        .fill(pal.surface_alt)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(12)
+                        .inner_margin(egui::Margin::symmetric(28, 24))
+                        .show(ui, |ui| {
+                            ui.set_max_width(480.0);
+                            ui.vertical_centered(|ui| {
+                                let (badge, _) =
+                                    ui.allocate_exact_size(Vec2::splat(56.0), egui::Sense::hover());
+                                paint_icon(ui.painter(), badge, IconKind::Logo, pal.accent);
+                                ui.add_space(12.0);
+                                ui.label(
+                                    RichText::new("Ready for super-fast downloads")
+                                        .heading()
+                                        .strong()
+                                        .color(pal.text_primary),
+                                );
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Paste a link or try the built-in 8-thread 16 MiB demo.",
+                                    )
+                                    .color(pal.text_muted),
+                                );
+                                ui.add_space(16.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 10.0;
+                                    if primary_icon_button(ui, IconKind::Plus, "Add URL", true, pal)
+                                        .clicked()
+                                    {
+                                        action = Some(RowAction::OpenAddUrl);
+                                    }
+                                    if icon_button(ui, IconKind::Bolt, "Demo 16 MiB", true, pal)
+                                        .clicked()
+                                    {
+                                        action = Some(RowAction::StartDemo);
+                                    }
+                                });
+                            });
                         });
-                    });
                 });
-        });
+                ui.add_space(20.0);
+            });
         return action;
     }
 
@@ -125,9 +149,10 @@ pub fn show(
         .fill(pal.surface_alt)
         .stroke(Stroke::new(1.0_f32, pal.border))
         .corner_radius(10)
-        .inner_margin(egui::Margin::same(10))
+        .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {
-            egui::ScrollArea::vertical()
+            egui::ScrollArea::both()
+                .id_salt("downloads_table_scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let all_visible_selected =
@@ -135,7 +160,7 @@ pub fn show(
                     egui::Grid::new("downloads_table")
                         .num_columns(8)
                         .striped(true)
-                        .spacing([12.0, 8.0])
+                        .spacing([14.0, 10.0])
                         .min_col_width(24.0)
                         .show(ui, |ui| {
                             let mut select_all = all_visible_selected;

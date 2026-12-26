@@ -36,8 +36,8 @@ fn main() -> eframe::Result<()> {
     let (icon_rgba, width, height) = icon::generate_app_icon_rgba();
     let viewport = egui::ViewportBuilder::default()
         .with_title("Arham Download Manager")
-        .with_inner_size([1080.0, 680.0])
-        .with_min_inner_size([840.0, 520.0])
+        .with_inner_size([1140.0, 700.0])
+        .with_min_inner_size([640.0, 420.0])
         .with_icon(Arc::new(egui::IconData {
             rgba: icon_rgba,
             width,

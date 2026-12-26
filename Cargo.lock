@@ -54,6 +54,7 @@ dependencies = [
  "adm-core",
  "arboard",
  "eframe",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "tokio",

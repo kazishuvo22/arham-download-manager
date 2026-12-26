@@ -500,8 +500,26 @@ pub fn nav_row(
     pal: Palette,
 ) -> egui::Response {
     let font_id = egui::TextStyle::Body.resolve(ui.style());
-    let h = (font_id.size + 14.0).max(28.0);
-    let w = ui.available_width();
+    let small_font = egui::TextStyle::Small.resolve(ui.style());
+    let icon_sz = (font_id.size * 1.05).clamp(13.0, 17.0);
+    let label_galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        font_id.clone(),
+        if selected {
+            pal.accent
+        } else {
+            pal.text_primary
+        },
+    );
+    let cnt_color = if selected { pal.accent } else { pal.text_muted };
+    let cnt_galley = ui
+        .painter()
+        .layout_no_wrap(count.to_string(), small_font, cnt_color);
+    let pill_w = (cnt_galley.size().x + 12.0).max(22.0);
+    let pill_h = (cnt_galley.size().y + 4.0).max(18.0);
+    let min_row_w = 16.0 + icon_sz + 8.0 + label_galley.size().x + 12.0 + pill_w + 8.0;
+    let h = (font_id.size + 16.0).max(30.0);
+    let w = ui.available_width().max(min_row_w);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
 
     if ui.is_rect_visible(rect) {
@@ -531,9 +549,8 @@ pub fn nav_row(
             painter.rect_filled(bar, CornerRadius::same(2), pal.accent);
         }
 
-        let icon_sz = (font_id.size * 1.05).clamp(13.0, 17.0);
         let icon_rect = Rect::from_center_size(
-            Pos2::new(rect.left() + 14.0, rect.center().y),
+            Pos2::new(rect.left() + 16.0, rect.center().y),
             Vec2::splat(icon_sz),
         );
         paint_icon(
@@ -543,7 +560,6 @@ pub fn nav_row(
             if selected { pal.accent } else { pal.text_muted },
         );
 
-        let label_galley = painter.layout_no_wrap(label.to_string(), font_id.clone(), fg);
         painter.galley(
             Pos2::new(
                 icon_rect.right() + 8.0,
@@ -553,13 +569,8 @@ pub fn nav_row(
             fg,
         );
 
-        let small_font = egui::TextStyle::Small.resolve(ui.style());
-        let cnt_color = if selected { pal.accent } else { pal.text_muted };
-        let cnt_galley = painter.layout_no_wrap(count.to_string(), small_font, cnt_color);
-        let pill_w = (cnt_galley.size().x + 12.0).max(22.0);
-        let pill_h = (cnt_galley.size().y + 4.0).max(18.0);
         let pill_rect = Rect::from_center_size(
-            Pos2::new(rect.right() - pill_w * 0.5 - 6.0, rect.center().y),
+            Pos2::new(rect.right() - pill_w * 0.5 - 8.0, rect.center().y),
             Vec2::new(pill_w, pill_h),
         );
         painter.rect_filled(

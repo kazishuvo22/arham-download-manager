@@ -26,88 +26,114 @@ pub fn show(
 ) -> Option<InspectorAction> {
     let mut action = None;
 
+    let max_h = (ctx.screen_rect().height() * 0.45).clamp(150.0, 380.0);
+
     egui::TopBottomPanel::bottom("adm_inspector")
         .resizable(true)
-        .default_height(232.0)
-        .min_height(180.0)
-        .max_height(380.0)
+        .default_height(232.0_f32.min(max_h))
+        .min_height(140.0)
+        .max_height(max_h)
         .frame(
             egui::Frame::NONE
                 .fill(pal.surface_alt)
                 .stroke(Stroke::new(1.0_f32, pal.border))
-                .inner_margin(egui::Margin::symmetric(14, 10)),
+                .inner_margin(egui::Margin::symmetric(14, 12)),
         )
         .show(ctx, |ui| {
-            ui.add_space(4.0);
-            // Header row with filename, status, and quick controls.
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&item.filename).strong().color(pal.accent));
-                let size_text = match item.total_bytes {
-                    Some(t) => format!(
-                        "{} / {}",
-                        format_bytes(item.downloaded_bytes),
-                        format_bytes(t)
-                    ),
-                    None => format_bytes(item.downloaded_bytes),
-                };
-                ui.label(RichText::new(size_text).small().color(pal.text_muted));
-                ui.label(
-                    RichText::new(format!(
-                        "  {}  |  ETA {}  |  {} conn  |  {} seg",
-                        format_speed(item.speed_bps),
-                        format_eta(item.eta_secs),
-                        item.active_connections,
-                        item.segments.len()
-                    ))
-                    .small()
-                    .color(pal.text_muted),
-                );
+            let right_w_id = egui::Id::new("adm_inspector_right_w");
+            let cached_right_w = ui
+                .ctx()
+                .data(|d| d.get_temp::<f32>(right_w_id))
+                .unwrap_or(420.0);
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let folder_label = if cfg!(windows) {
-                        "Open in Explorer"
-                    } else {
-                        "Open Folder"
-                    };
-                    if icon_button(ui, IconKind::Folder, folder_label, true, pal).clicked() {
-                        action = Some(InspectorAction::OpenFolder(item.file_path.clone()));
-                    }
-                    if item.status == DownloadStatus::Completed
-                        && icon_button(ui, IconKind::External, "Open File", true, pal).clicked()
-                    {
-                        action = Some(InspectorAction::OpenFile(item.file_path.clone()));
-                    }
-                    if icon_button(ui, IconKind::Copy, "Copy URL", true, pal).clicked() {
-                        action = Some(InspectorAction::CopyUrl(item.url.clone()));
-                    }
-                    let can_pause = matches!(
-                        item.status,
-                        DownloadStatus::Active | DownloadStatus::Pending
-                    );
-                    let can_resume = matches!(
-                        item.status,
-                        DownloadStatus::Paused | DownloadStatus::Failed | DownloadStatus::Cancelled
-                    );
-                    if icon_button(ui, IconKind::Restart, "Restart", true, pal)
-                        .on_hover_text("Restart download from byte 0")
-                        .clicked()
-                    {
-                        action = Some(InspectorAction::Restart(item.id.clone()));
-                    }
-                    if icon_button(ui, IconKind::Stop, "Cancel", can_pause, pal).clicked() {
-                        action = Some(InspectorAction::Cancel(item.id.clone()));
-                    }
-                    if icon_button(ui, IconKind::Pause, "Pause", can_pause, pal).clicked() {
-                        action = Some(InspectorAction::Pause(item.id.clone()));
-                    }
-                    if icon_button(ui, IconKind::Play, "Resume", can_resume, pal).clicked() {
-                        action = Some(InspectorAction::Resume(item.id.clone()));
-                    }
+            // Horizontally scrollable header row with non-overlapping spacer.
+            egui::ScrollArea::horizontal()
+                .id_salt("inspector_header_scroll")
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&item.filename).strong().color(pal.accent));
+                        let size_text = match item.total_bytes {
+                            Some(t) => format!(
+                                "{} / {}",
+                                format_bytes(item.downloaded_bytes),
+                                format_bytes(t)
+                            ),
+                            None => format_bytes(item.downloaded_bytes),
+                        };
+                        ui.label(RichText::new(size_text).small().color(pal.text_muted));
+                        ui.label(
+                            RichText::new(format!(
+                                "  {}  |  ETA {}  |  {} conn  |  {} seg",
+                                format_speed(item.speed_bps),
+                                format_eta(item.eta_secs),
+                                item.active_connections,
+                                item.segments.len()
+                            ))
+                            .small()
+                            .color(pal.text_muted),
+                        );
+
+                        let spacer = (ui.available_width() - cached_right_w).max(12.0);
+                        ui.add_space(spacer);
+
+                        let right_resp = ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let can_pause = matches!(
+                                item.status,
+                                DownloadStatus::Active | DownloadStatus::Pending
+                            );
+                            let can_resume = matches!(
+                                item.status,
+                                DownloadStatus::Paused
+                                    | DownloadStatus::Failed
+                                    | DownloadStatus::Cancelled
+                            );
+                            if icon_button(ui, IconKind::Play, "Resume", can_resume, pal).clicked()
+                            {
+                                action = Some(InspectorAction::Resume(item.id.clone()));
+                            }
+                            if icon_button(ui, IconKind::Pause, "Pause", can_pause, pal).clicked() {
+                                action = Some(InspectorAction::Pause(item.id.clone()));
+                            }
+                            if icon_button(ui, IconKind::Stop, "Cancel", can_pause, pal).clicked() {
+                                action = Some(InspectorAction::Cancel(item.id.clone()));
+                            }
+                            if icon_button(ui, IconKind::Restart, "Restart", true, pal)
+                                .on_hover_text("Restart download from byte 0")
+                                .clicked()
+                            {
+                                action = Some(InspectorAction::Restart(item.id.clone()));
+                            }
+                            if icon_button(ui, IconKind::Copy, "Copy URL", true, pal).clicked() {
+                                action = Some(InspectorAction::CopyUrl(item.url.clone()));
+                            }
+                            if item.status == DownloadStatus::Completed
+                                && icon_button(ui, IconKind::External, "Open File", true, pal)
+                                    .clicked()
+                            {
+                                action = Some(InspectorAction::OpenFile(item.file_path.clone()));
+                            }
+                            let folder_label = if cfg!(windows) {
+                                "Open in Explorer"
+                            } else {
+                                "Open Folder"
+                            };
+                            if icon_button(ui, IconKind::Folder, folder_label, true, pal).clicked()
+                            {
+                                action = Some(InspectorAction::OpenFolder(item.file_path.clone()));
+                            }
+                        });
+
+                        let measured_w = right_resp.response.rect.width();
+                        if (measured_w - cached_right_w).abs() > 1.0 {
+                            ui.ctx().data_mut(|d| d.insert_temp(right_w_id, measured_w));
+                        }
+                    });
                 });
-            });
 
             if let Some(ref err) = item.error_message {
+                ui.add_space(4.0);
                 ui.label(
                     RichText::new(format!("Error: {err}"))
                         .small()
@@ -115,93 +141,117 @@ pub fn show(
                 );
             }
 
-            ui.add_space(4.0);
-            // IDM-style multi-segment visual progress bar.
+            ui.add_space(6.0);
+            // Multi-segment visual progress bar.
             draw_segment_bar(ui, item, pal);
 
-            ui.add_space(6.0);
-            // Two-column layout: Speed graph (left) + Per-connection table (right).
-            let avail_h = ui.available_height().max(70.0);
+            ui.add_space(8.0);
+            // Two-column layout: Speed graph (left) + Per-connection table (right) inside padded cards.
+            let avail_h = ui.available_height().max(64.0);
             ui.columns(2, |cols| {
-                cols[0].vertical(|ui| {
-                    ui.horizontal(|ui| {
+                egui::Frame::NONE
+                    .fill(pal.surface_card)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::same(10))
+                    .show(&mut cols[0], |ui| {
+                        egui::ScrollArea::horizontal()
+                            .id_salt("inspector_throughput_hdr_scroll")
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        RichText::new("THROUGHPUT")
+                                            .small()
+                                            .strong()
+                                            .color(pal.text_muted),
+                                    );
+                                    let spacer = (ui.available_width() - 165.0).max(8.0);
+                                    ui.add_space(spacer);
+                                    ui.label(RichText::new("Limit:").small().color(pal.text_muted));
+                                    ui.add(
+                                        egui::TextEdit::singleline(speed_input)
+                                            .desired_width(60.0)
+                                            .margin(egui::Margin::symmetric(8, 4))
+                                            .hint_text("0/5M"),
+                                    );
+                                    if ui.small_button("Apply").clicked() {
+                                        if let Ok(bps) = parse_rate(speed_input) {
+                                            action = Some(InspectorAction::SetSpeedLimit {
+                                                id: item.id.clone(),
+                                                bps,
+                                            });
+                                        }
+                                    }
+                                });
+                            });
+                        ui.add_space(4.0);
+                        draw_speed_graph(ui, &item.speed_history, (avail_h - 52.0).max(40.0), pal);
+                    });
+
+                egui::Frame::NONE
+                    .fill(pal.surface_card)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::same(10))
+                    .show(&mut cols[1], |ui| {
                         ui.label(
-                            RichText::new("THROUGHPUT")
+                            RichText::new("SEGMENTS")
                                 .small()
                                 .strong()
                                 .color(pal.text_muted),
                         );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Apply").clicked() {
-                                if let Ok(bps) = parse_rate(speed_input) {
-                                    action = Some(InspectorAction::SetSpeedLimit {
-                                        id: item.id.clone(),
-                                        bps,
-                                    });
-                                }
-                            }
-                            ui.add(
-                                egui::TextEdit::singleline(speed_input)
-                                    .desired_width(58.0)
-                                    .hint_text("0/5M"),
-                            );
-                            ui.label(RichText::new("Limit:").small().color(pal.text_muted));
-                        });
-                    });
-                    draw_speed_graph(ui, &item.speed_history, (avail_h - 28.0).max(52.0), pal);
-                });
-
-                cols[1].vertical(|ui| {
-                    ui.label(
-                        RichText::new("SEGMENTS")
-                            .small()
-                            .strong()
-                            .color(pal.text_muted),
-                    );
-                    egui::ScrollArea::vertical()
-                        .id_salt("segments_scroll")
-                        .max_height((avail_h - 24.0).max(52.0))
-                        .show(ui, |ui| {
-                            egui::Grid::new("segment_detail_grid")
-                                .num_columns(4)
-                                .striped(true)
-                                .spacing([10.0, 3.0])
-                                .show(ui, |ui| {
-                                    for h in ["#", "Range", "Done", "State"] {
-                                        ui.label(
-                                            RichText::new(h).small().strong().color(pal.text_muted),
-                                        );
-                                    }
-                                    ui.end_row();
-
-                                    for seg in &item.segments {
-                                        let color = segment_color(seg.state, pal);
-                                        ui.label(RichText::new(format!("#{}", seg.id)).small());
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{}-{}",
-                                                format_bytes(seg.start),
-                                                format_bytes(seg.end)
-                                            ))
-                                            .small()
-                                            .color(pal.text_muted),
-                                        );
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{} ({:.0}%)",
-                                                format_bytes(seg.downloaded),
-                                                seg.progress_ratio() * 100.0
-                                            ))
-                                            .small(),
-                                        );
-                                        ui.label(
-                                            RichText::new(seg.state.as_str()).small().color(color),
-                                        );
+                        ui.add_space(4.0);
+                        egui::ScrollArea::both()
+                            .id_salt("segments_scroll")
+                            .max_height((avail_h - 48.0).max(40.0))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                egui::Grid::new("segment_detail_grid")
+                                    .num_columns(4)
+                                    .striped(true)
+                                    .spacing([12.0, 4.0])
+                                    .show(ui, |ui| {
+                                        for h in ["#", "Range", "Done", "State"] {
+                                            ui.label(
+                                                RichText::new(h)
+                                                    .small()
+                                                    .strong()
+                                                    .color(pal.text_muted),
+                                            );
+                                        }
                                         ui.end_row();
-                                    }
-                                });
-                        });
-                });
+
+                                        for seg in &item.segments {
+                                            let color = segment_color(seg.state, pal);
+                                            ui.label(RichText::new(format!("#{}", seg.id)).small());
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{}-{}",
+                                                    format_bytes(seg.start),
+                                                    format_bytes(seg.end)
+                                                ))
+                                                .small()
+                                                .color(pal.text_muted),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} ({:.0}%)",
+                                                    format_bytes(seg.downloaded),
+                                                    seg.progress_ratio() * 100.0
+                                                ))
+                                                .small(),
+                                            );
+                                            ui.label(
+                                                RichText::new(seg.state.as_str())
+                                                    .small()
+                                                    .color(color),
+                                            );
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                    });
             });
         });
 

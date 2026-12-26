@@ -100,6 +100,11 @@ impl Palette {
     }
 }
 
+/// Consistent inner padding for text input fields across all panels and dialogs.
+pub fn input_margin() -> Margin {
+    Margin::symmetric(10, 6)
+}
+
 /// Applies font sizes, button padding, corner radii, and palette colors to the `egui::Context`.
 pub fn apply_theme(ctx: &egui::Context, raw_app: &AppearanceSettings) {
     let app = raw_app.sanitized();
@@ -201,10 +206,17 @@ pub fn apply_theme(ctx: &egui::Context, raw_app: &AppearanceSettings) {
     );
 
     style.visuals = visuals;
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(app.button_padding_x, app.button_padding_y);
     style.spacing.interact_size.y = (fs + app.button_padding_y * 2.0).max(26.0);
-    style.spacing.window_margin = Margin::same(14);
+    style.spacing.window_margin = Margin::same(16);
+    style.spacing.menu_margin = Margin::same(8);
+    let mut scroll = egui::style::ScrollStyle::solid();
+    scroll.bar_width = 8.0;
+    scroll.handle_min_length = 24.0;
+    scroll.bar_inner_margin = 4.0;
+    scroll.bar_outer_margin = 2.0;
+    style.spacing.scroll = scroll;
     let egui_theme = match app.theme_mode {
         ThemeMode::Dark => egui::Theme::Dark,
         ThemeMode::Light => egui::Theme::Light,
@@ -261,6 +273,14 @@ mod tests {
             assert!(
                 diff > 150.0,
                 "{mode:?}: text luminance contrast too low ({diff})"
+            );
+            assert!(
+                !style.spacing.scroll.floating,
+                "{mode:?}: scrollbars must be solid and visible"
+            );
+            assert!(
+                style.spacing.scroll.bar_width >= 8.0,
+                "{mode:?}: scrollbar width must be >= 8.0"
             );
         }
     }
