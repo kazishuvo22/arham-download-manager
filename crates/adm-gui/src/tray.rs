@@ -172,6 +172,73 @@ pub fn restore_native_window(hwnd: Option<isize>) {
     }
 }
 
+/// Immediately hides a native window without altering focus.
+pub fn hide_native_window(hwnd: Option<isize>) {
+    #[cfg(windows)]
+    {
+        if let Some(h) = hwnd.filter(|&v| v != 0) {
+            const SW_HIDE: i32 = 0;
+
+            extern "system" {
+                fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
+            }
+
+            // Safety: `h` is the live Win32 HWND obtained for this application's window.
+            unsafe {
+                ShowWindow(h, SW_HIDE);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+}
+
+/// Returns whether a native window is currently visible according to the OS.
+pub fn is_native_window_visible(hwnd: Option<isize>) -> bool {
+    #[cfg(windows)]
+    {
+        if let Some(h) = hwnd.filter(|&v| v != 0) {
+            extern "system" {
+                fn IsWindowVisible(hwnd: isize) -> i32;
+            }
+
+            // Safety: `h` is the live Win32 HWND obtained for this application's window.
+            return unsafe { IsWindowVisible(h) != 0 };
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        true
+    }
+}
+
+/// Wakes a hidden window's UI event loop so it runs a frame without showing or focusing it.
+pub fn nudge_hidden_window_repaint(hwnd: Option<isize>) {
+    #[cfg(windows)]
+    {
+        if let Some(h) = hwnd.filter(|&v| v != 0) {
+            const WM_PAINT: u32 = 0x000F;
+
+            extern "system" {
+                fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+            }
+
+            // Safety: `h` is the live Win32 HWND obtained for this application's window.
+            unsafe {
+                PostMessageW(h, WM_PAINT, 0, 0);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+}
+
 struct MiniTrayHandle {
     tray: TrayIcon,
     menu: Menu,
@@ -322,7 +389,7 @@ fn open_mini_from_tray(
         ctx.request_repaint_of(vp);
     } else {
         let _ = action_tx.send(TrayAction::ShowMini(id));
-        restore_native_window(main_hwnd);
+        nudge_hidden_window_repaint(main_hwnd);
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 }
@@ -368,7 +435,7 @@ fn open_all_mini_from_tray(
 
     if needs_root_create {
         let _ = action_tx.send(TrayAction::ShowAllMini);
-        restore_native_window(main_hwnd);
+        nudge_hidden_window_repaint(main_hwnd);
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 }
@@ -431,18 +498,19 @@ fn build_main_tray_and_handlers(
         } else if id_str == MAIN_PAUSE_ID || id_str == MINI_PAUSE_ALL_ID {
             menu_manager.pause_all();
             let _ = menu_tx.send(TrayAction::PauseAll);
+            nudge_hidden_window_repaint(main_hwnd);
             menu_ctx.request_repaint_of(egui::ViewportId::ROOT);
         } else if id_str == MAIN_RESUME_ID {
             menu_manager.resume_all();
             let _ = menu_tx.send(TrayAction::ResumeAll);
+            nudge_hidden_window_repaint(main_hwnd);
             menu_ctx.request_repaint_of(egui::ViewportId::ROOT);
         } else if id_str == MAIN_QUIT_ID {
             menu_quit_flag.store(true, Ordering::SeqCst);
             menu_manager.pause_all();
             let _ = std::fs::remove_file(&ipc_endpoint_path);
             let _ = menu_tx.send(TrayAction::Quit);
-            menu_ctx
-                .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+            nudge_hidden_window_repaint(main_hwnd);
             menu_ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
             menu_ctx.request_repaint_of(egui::ViewportId::ROOT);
 
@@ -536,7 +604,6 @@ pub struct TrayController {
     accent_rgb: Arc<Mutex<[u8; 3]>>,
     action_rx: mpsc::Receiver<TrayAction>,
     quit_requested: Arc<AtomicBool>,
-    native_hwnd: Option<isize>,
 }
 
 impl TrayController {
@@ -583,11 +650,16 @@ impl TrayController {
                     let _ = init_tx.send(true);
 
                     let mut mini_handle: Option<MiniTrayHandle> = None;
-                    let mut known_completed: std::collections::HashSet<String> = thread_manager
-                        .list_items()
-                        .into_iter()
+                    let initial_items = thread_manager.list_items();
+                    let mut known_completed: std::collections::HashSet<String> = initial_items
+                        .iter()
                         .filter(|i| i.status == DownloadStatus::Completed)
-                        .map(|i| i.id)
+                        .map(|i| i.id.clone())
+                        .collect();
+                    let mut known_active: std::collections::HashSet<String> = initial_items
+                        .iter()
+                        .filter(|i| i.status == DownloadStatus::Active)
+                        .map(|i| i.id.clone())
                         .collect();
 
                     run_windows_tray_loop(
@@ -599,6 +671,7 @@ impl TrayController {
                         &thread_stop,
                         &thread_accent,
                         &mut known_completed,
+                        &mut known_active,
                     );
                     drop(mini_handle);
                     drop(main_tray);
@@ -617,7 +690,6 @@ impl TrayController {
                 accent_rgb,
                 action_rx,
                 quit_requested,
-                native_hwnd,
             })
         }
 
@@ -639,7 +711,6 @@ impl TrayController {
                 mini_active_count,
                 action_rx,
                 quit_requested,
-                native_hwnd,
             })
         }
     }
@@ -669,10 +740,6 @@ impl TrayController {
         }
     }
 
-    pub fn restore_window(&self) {
-        restore_native_window(self.native_hwnd);
-    }
-
     pub fn quit_requested(&self) -> bool {
         self.quit_requested.load(Ordering::SeqCst)
     }
@@ -700,6 +767,7 @@ fn run_windows_tray_loop(
     stop_flag: &AtomicBool,
     accent_rgb: &Mutex<[u8; 3]>,
     known_completed: &mut std::collections::HashSet<String>,
+    known_active: &mut std::collections::HashSet<String>,
 ) {
     #[repr(C)]
     struct Msg {
@@ -759,20 +827,25 @@ fn run_windows_tray_loop(
                 .iter()
                 .any(|i| &i.id == id && i.status == DownloadStatus::Completed)
         });
+        known_active.retain(|id| {
+            items
+                .iter()
+                .any(|i| &i.id == id && i.status == DownloadStatus::Active)
+        });
         let mut newly_completed = false;
+        let mut newly_active = false;
         for item in &items {
             if item.status == DownloadStatus::Completed && known_completed.insert(item.id.clone()) {
                 newly_completed = true;
             }
+            if item.status == DownloadStatus::Active && known_active.insert(item.id.clone()) {
+                newly_active = true;
+            }
         }
-        if newly_completed {
-            restore_native_window(native_hwnd);
-            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd_to(
-                egui::ViewportId::ROOT,
-                egui::ViewportCommand::Minimized(false),
-            );
-            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        if newly_completed || newly_active {
+            // Wake the hidden UI loop without showing Main Window; `AdmApp::update` decides
+            // whether to restore Main Window (completion) or open a mini progress window.
+            nudge_hidden_window_repaint(native_hwnd);
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
@@ -840,5 +913,15 @@ mod tests {
         assert!(snap_multi.entries[1].label.contains("beta.iso"));
         assert!(snap_multi.entries[1].label.contains("50.0%"));
         assert!(snap_multi.tooltip.contains("2 active"));
+    }
+
+    #[test]
+    fn native_window_helpers_handle_none_hwnd() {
+        hide_native_window(None);
+        nudge_hidden_window_repaint(None);
+        #[cfg(windows)]
+        assert!(!is_native_window_visible(None));
+        #[cfg(not(windows))]
+        assert!(is_native_window_visible(None));
     }
 }

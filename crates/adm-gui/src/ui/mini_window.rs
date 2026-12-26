@@ -149,6 +149,7 @@ pub fn ensure_mini_viewport_for(
                 slot.rendered_once = false;
                 s.dismissed_ids.insert(download_id.clone());
             }
+            crate::tray::nudge_hidden_window_repaint(main_hwnd);
             mini_ctx.request_repaint_of(ViewportId::ROOT);
             return;
         }
@@ -182,6 +183,7 @@ pub fn ensure_mini_viewport_for(
                 }
             }
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            crate::tray::nudge_hidden_window_repaint(main_hwnd);
             mini_ctx.request_repaint_of(ViewportId::ROOT);
             return;
         };
@@ -394,6 +396,7 @@ pub fn ensure_mini_viewport_for(
                 s.dismissed_ids.insert(download_id.clone());
             }
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            crate::tray::nudge_hidden_window_repaint(main_hwnd);
             mini_ctx.request_repaint_of(ViewportId::ROOT);
             return;
         }
@@ -411,6 +414,7 @@ pub fn ensure_mini_viewport_for(
             mini_ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(true));
             mini_ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
             mini_ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+            crate::tray::nudge_hidden_window_repaint(main_hwnd);
             mini_ctx.request_repaint_of(ViewportId::ROOT);
             return;
         }

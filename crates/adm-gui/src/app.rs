@@ -101,6 +101,7 @@ pub struct AdmApp {
     pub ipc_server: Option<IpcServer>,
     ipc_notify_rx: tokio_mpsc::UnboundedReceiver<String>,
     ipc_incoming_rx: tokio_mpsc::UnboundedReceiver<IncomingDownload>,
+    hidden_kick_pending: Arc<AtomicBool>,
     main_hidden_in_tray: bool,
     quitting: bool,
 }
@@ -165,10 +166,7 @@ impl AdmApp {
         let (ipc_incoming_tx, ipc_incoming_rx) = tokio_mpsc::unbounded_channel();
         let wake_ctx = cc.egui_ctx.clone();
         let on_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            crate::tray::restore_native_window(native_hwnd);
-            wake_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            wake_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            wake_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            crate::tray::nudge_hidden_window_repaint(native_hwnd);
             wake_ctx.request_repaint();
         });
         let ipc_server = IpcServer::start_with_incoming(
@@ -245,6 +243,7 @@ impl AdmApp {
             ipc_server,
             ipc_notify_rx,
             ipc_incoming_rx,
+            hidden_kick_pending: Arc::new(AtomicBool::new(false)),
             main_hidden_in_tray: false,
             quitting: false,
         };
@@ -487,6 +486,20 @@ impl AdmApp {
         ctx.request_repaint_of(vp);
     }
 
+    fn show_main_window(&mut self, ctx: &egui::Context) {
+        self.main_hidden_in_tray = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        crate::tray::restore_native_window(self.main_hwnd);
+    }
+
+    fn hide_main_to_tray(&mut self, ctx: &egui::Context) {
+        self.main_hidden_in_tray = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        crate::tray::hide_native_window(self.main_hwnd);
+    }
+
     fn handle_tray_and_close(&mut self, ctx: &egui::Context) {
         if self.tray.as_ref().is_some_and(|t| t.quit_requested()) {
             self.quitting = true;
@@ -506,13 +519,7 @@ impl AdmApp {
         for action in pending {
             match action {
                 TrayAction::Show => {
-                    self.main_hidden_in_tray = false;
-                    if let Some(ref tray) = self.tray {
-                        tray.restore_window();
-                    }
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.show_main_window(ctx);
                 }
                 TrayAction::ShowMini(id) => {
                     let exists = self
@@ -549,15 +556,16 @@ impl AdmApp {
         }
 
         let quit_requested = self.tray.as_ref().is_some_and(|t| t.quit_requested());
-        if self.minimize_to_tray
-            && self.tray.is_some()
-            && !self.quitting
-            && !quit_requested
-            && ctx.input(|i| i.viewport().close_requested())
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            self.main_hidden_in_tray = true;
+        if !self.quitting && !quit_requested && ctx.input(|i| i.viewport().close_requested()) {
+            if self.minimize_to_tray && self.tray.is_some() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.hide_main_to_tray(ctx);
+            } else {
+                self.quitting = true;
+                self.manager.pause_all();
+                self.tray = None;
+                self.ipc_server = None;
+            }
         }
     }
 }
@@ -568,32 +576,21 @@ impl eframe::App for AdmApp {
 
         // Prompt user when a download link is handed off from browser extension via local IPC.
         while let Ok(incoming) = self.ipc_incoming_rx.try_recv() {
-            self.main_hidden_in_tray = false;
             self.queue_incoming_link(incoming, "Browser Extension");
-            if let Some(ref tray) = self.tray {
-                tray.restore_window();
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.show_main_window(ctx);
         }
 
         // Select and surface downloads handed off directly (when confirmation popup is disabled).
         while let Ok(new_id) = self.ipc_notify_rx.try_recv() {
-            self.main_hidden_in_tray = false;
             self.select_single(new_id);
             self.status_toast = Some("Download received from browser extension".into());
-            if let Some(ref tray) = self.tray {
-                tray.restore_window();
+            if !self.main_hidden_in_tray || !self.show_mini_progress_window {
+                self.show_main_window(ctx);
             }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
         // Opt-in clipboard URL detection.
         if let Some(url) = self.clipboard.poll() {
-            self.main_hidden_in_tray = false;
             if self.prompt_on_incoming_link {
                 let filename = extract_filename(None, &url);
                 let cfg = DownloadConfig {
@@ -609,6 +606,7 @@ impl eframe::App for AdmApp {
                     },
                     "Clipboard",
                 );
+                self.show_main_window(ctx);
             } else {
                 let cfg = DownloadConfig {
                     max_connections: self.manager.default_connections(),
@@ -621,13 +619,10 @@ impl eframe::App for AdmApp {
                     self.select_single(id);
                     self.status_toast = Some("Started download from clipboard URL".into());
                 }
+                if !self.main_hidden_in_tray || !self.show_mini_progress_window {
+                    self.show_main_window(ctx);
+                }
             }
-            if let Some(ref tray) = self.tray {
-                tray.restore_window();
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
 
         let pal = Palette::from_appearance(&self.appearance);
@@ -654,7 +649,7 @@ impl eframe::App for AdmApp {
             }
         }
         if shown_from_mini {
-            self.main_hidden_in_tray = false;
+            self.show_main_window(ctx);
         }
         for id in mini_restarted {
             self.known_completed_ids.remove(&id);
@@ -724,13 +719,7 @@ impl eframe::App for AdmApp {
                     file_path: item.file_path.clone(),
                     total_bytes: item.total_bytes.unwrap_or(item.downloaded_bytes),
                 });
-                self.main_hidden_in_tray = false;
-                if let Some(ref tray) = self.tray {
-                    tray.restore_window();
-                }
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.show_main_window(ctx);
             }
         }
 
@@ -1342,13 +1331,7 @@ impl eframe::App for AdmApp {
                         self.settings_dialog.update_check_status =
                             Some(format!("Update available: v{}", update.latest_version));
                         self.update_dialog.show_release(update);
-                        self.main_hidden_in_tray = false;
-                        if let Some(ref tray) = self.tray {
-                            tray.restore_window();
-                        }
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                        self.show_main_window(ctx);
                     }
                 }
                 Ok(None) => {
@@ -1496,8 +1479,19 @@ impl eframe::App for AdmApp {
             }
         }
 
-        if self.main_hidden_in_tray && !any_mini_unrendered && !self.quitting {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        if any_mini_unrendered
+            && (self.main_hidden_in_tray || !crate::tray::is_native_window_visible(self.main_hwnd))
+            && !self.hidden_kick_pending.swap(true, Ordering::SeqCst)
+        {
+            let flag = Arc::clone(&self.hidden_kick_pending);
+            let hwnd = self.main_hwnd;
+            let wake_ctx = ctx.clone();
+            self.rt.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                flag.store(false, Ordering::SeqCst);
+                crate::tray::nudge_hidden_window_repaint(hwnd);
+                wake_ctx.request_repaint_of(egui::ViewportId::ROOT);
+            });
         }
 
         let mini_visible = !visible_mini_ids.is_empty();
