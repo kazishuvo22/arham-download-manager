@@ -141,9 +141,120 @@ pub fn generate_app_icon_rgba() -> (Vec<u8>, u32, u32) {
     (rgba, SIZE as u32, SIZE as u32)
 }
 
+/// 3x5 bitmap font for crisp high-contrast percentage digits (`0`–`9`) on small tray icons.
+const DIGIT_FONT_3X5: [[u8; 5]; 10] = [
+    [0b111, 0b101, 0b101, 0b101, 0b111], // 0
+    [0b010, 0b110, 0b010, 0b010, 0b111], // 1
+    [0b111, 0b001, 0b111, 0b100, 0b111], // 2
+    [0b111, 0b001, 0b111, 0b001, 0b111], // 3
+    [0b101, 0b101, 0b111, 0b001, 0b001], // 4
+    [0b111, 0b100, 0b111, 0b001, 0b111], // 5
+    [0b111, 0b100, 0b111, 0b101, 0b111], // 6
+    [0b111, 0b001, 0b010, 0b010, 0b010], // 7
+    [0b111, 0b101, 0b111, 0b101, 0b111], // 8
+    [0b111, 0b101, 0b111, 0b001, 0b111], // 9
+];
+
+/// Generates a 64x64 RGBA system tray icon showing the live download percentage (`0`–`100`)
+/// and a proportional bottom progress bar in `accent_rgb`.
+pub fn generate_progress_tray_icon_rgba(percent: u8, accent_rgb: [u8; 3]) -> (Vec<u8>, u32, u32) {
+    const SIZE: usize = 64;
+    let pct = percent.min(100);
+    let mut rgba = vec![0u8; SIZE * SIZE * 4];
+
+    // Background rounded dark-slate badge (#0F172A) with crisp border (#334155).
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let nx = (x as f32 + 0.5) / SIZE as f32;
+            let ny = (y as f32 + 0.5) / SIZE as f32;
+            let dist = rounded_box_sdf(nx, ny);
+            if dist > 0.0 {
+                continue;
+            }
+            let (r, g, b) = if dist >= -0.025 {
+                (51u8, 65u8, 85u8)
+            } else {
+                (15u8, 23u8, 42u8)
+            };
+            let idx = (y * SIZE + x) * 4;
+            rgba[idx] = r;
+            rgba[idx + 1] = g;
+            rgba[idx + 2] = b;
+            rgba[idx + 3] = 255;
+        }
+    }
+
+    // Bottom progress track (x=6..58, y=44..56).
+    let bar_x0 = 6usize;
+    let bar_x1 = 58usize;
+    let bar_y0 = 44usize;
+    let bar_y1 = 56usize;
+    let bar_w = bar_x1 - bar_x0;
+    let fill_w = ((bar_w as u32 * pct as u32 + 50) / 100) as usize;
+
+    for y in bar_y0..bar_y1 {
+        for x in bar_x0..bar_x1 {
+            let idx = (y * SIZE + x) * 4;
+            if x < bar_x0 + fill_w {
+                rgba[idx] = accent_rgb[0];
+                rgba[idx + 1] = accent_rgb[1];
+                rgba[idx + 2] = accent_rgb[2];
+                rgba[idx + 3] = 255;
+            } else {
+                rgba[idx] = 30;
+                rgba[idx + 1] = 41;
+                rgba[idx + 2] = 59;
+                rgba[idx + 3] = 255;
+            }
+        }
+    }
+
+    // Centered crisp white numeric percentage digits in the upper region (y=8..38).
+    let text = pct.to_string();
+    let digits: Vec<usize> = text.bytes().map(|b| (b - b'0') as usize).collect();
+    let scale = if digits.len() >= 3 { 4usize } else { 6usize };
+    let gap = if digits.len() >= 3 { 3usize } else { 4usize };
+    let glyph_w = 3 * scale;
+    let glyph_h = 5 * scale;
+    let total_w = digits.len() * glyph_w + digits.len().saturating_sub(1) * gap;
+    let start_x = (SIZE - total_w) / 2;
+    let start_y = (40 - glyph_h) / 2 + 2;
+
+    for (di, &digit) in digits.iter().enumerate() {
+        let ox = start_x + di * (glyph_w + gap);
+        let rows = DIGIT_FONT_3X5[digit];
+        for (ry, &mask) in rows.iter().enumerate() {
+            for rx in 0..3usize {
+                if (mask & (1 << (2 - rx))) == 0 {
+                    continue;
+                }
+                for sy in 0..scale {
+                    let py = start_y + ry * scale + sy;
+                    if py >= SIZE {
+                        continue;
+                    }
+                    for sx in 0..scale {
+                        let px = ox + rx * scale + sx;
+                        if px >= SIZE {
+                            continue;
+                        }
+                        let idx = (py * SIZE + px) * 4;
+                        rgba[idx] = 248;
+                        rgba[idx + 1] = 250;
+                        rgba[idx + 2] = 252;
+                        rgba[idx + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+
+    (rgba, SIZE as u32, SIZE as u32)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::generate_app_icon_rgba;
+    use super::{generate_app_icon_rgba, generate_progress_tray_icon_rgba};
 
     fn pixel(rgba: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
         let idx = ((y * w + x) * 4) as usize;
@@ -173,5 +284,30 @@ mod tests {
         let cutout = pixel(&rgba, w, 32, 41);
         assert_eq!(cutout[3], 255);
         assert!(cutout[0] > 220 && cutout[1] > 225 && cutout[2] > 230);
+    }
+
+    #[test]
+    fn generates_64x64_progress_tray_icon_with_fill_and_digits() {
+        let accent = [56, 189, 248];
+        let (p0, w, h) = generate_progress_tray_icon_rgba(0, accent);
+        let (p50, _, _) = generate_progress_tray_icon_rgba(50, accent);
+        let (p100, _, _) = generate_progress_tray_icon_rgba(100, accent);
+
+        assert_eq!((w, h), (64, 64));
+        assert_eq!(p50.len(), 64 * 64 * 4);
+        assert_eq!(pixel(&p50, w, 0, 0)[3], 0);
+        assert_eq!(pixel(&p50, w, 10, 10)[3], 255);
+
+        // Progress bar at y=50 fills proportionally to percent.
+        assert_ne!(pixel(&p0, w, 10, 50)[0..3], accent);
+        assert_eq!(pixel(&p50, w, 10, 50)[0..3], accent);
+        assert_ne!(pixel(&p50, w, 52, 50)[0..3], accent);
+        assert_eq!(pixel(&p100, w, 52, 50)[0..3], accent);
+
+        // Upper region contains bright white digit pixels.
+        let has_white_digit = (8..40).any(|y| {
+            (8..56).any(|x| pixel(&p50, w, x, y)[0] == 248 && pixel(&p50, w, x, y)[1] == 250)
+        });
+        assert!(has_white_digit);
     }
 }

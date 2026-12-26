@@ -17,6 +17,8 @@ pub enum RowAction {
     SelectRange(String),
     SelectAllVisible,
     ClearSelection,
+    DoubleClick(String),
+    ShowProgress(String),
     Resume(String),
     Pause(String),
     Restart(String),
@@ -213,7 +215,9 @@ pub fn show(
                                         .selectable_label(is_selected, name_text)
                                         .on_hover_text(&item.url);
 
-                                    if resp.clicked() {
+                                    if resp.double_clicked() {
+                                        action = Some(RowAction::DoubleClick(item.id.clone()));
+                                    } else if resp.clicked() {
                                         let mods = ui.input(|i| i.modifiers);
                                         if mods.shift {
                                             action = Some(RowAction::SelectRange(item.id.clone()));
@@ -315,6 +319,13 @@ pub fn show(
                                                 ui.close_menu();
                                             }
                                             ui.separator();
+                                            if item.status != DownloadStatus::Completed
+                                                && ui.button("Show Progress Window").clicked()
+                                            {
+                                                action =
+                                                    Some(RowAction::ShowProgress(item.id.clone()));
+                                                ui.close_menu();
+                                            }
                                             if item.status == DownloadStatus::Completed
                                                 && ui.button("Open File").clicked()
                                             {

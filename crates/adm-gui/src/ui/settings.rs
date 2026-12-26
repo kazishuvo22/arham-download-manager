@@ -30,6 +30,7 @@ pub struct SettingsDialog {
     pub confirm_remove: bool,
     pub remove_delete_file: bool,
     pub prompt_on_incoming_link: bool,
+    pub show_mini_progress_window: bool,
     pub auto_check_updates: bool,
     pub show_extension_prompt: bool,
     pub update_check_status: Option<String>,
@@ -59,6 +60,7 @@ impl SettingsDialog {
             confirm_remove: prefs.confirm_remove,
             remove_delete_file: prefs.remove_delete_file,
             prompt_on_incoming_link: prefs.prompt_on_incoming_link,
+            show_mini_progress_window: prefs.show_mini_progress_window,
             auto_check_updates: prefs.auto_check_updates,
             show_extension_prompt: !prefs.dismiss_extension_prompt,
             update_check_status: None,
@@ -84,6 +86,7 @@ impl SettingsDialog {
         self.confirm_remove = prefs.confirm_remove;
         self.remove_delete_file = prefs.remove_delete_file;
         self.prompt_on_incoming_link = prefs.prompt_on_incoming_link;
+        self.show_mini_progress_window = prefs.show_mini_progress_window;
         self.auto_check_updates = prefs.auto_check_updates;
         self.show_extension_prompt = !prefs.dismiss_extension_prompt;
         let appearance = prefs.appearance.sanitized();
@@ -104,6 +107,7 @@ pub struct SavedSettings {
     pub confirm_remove: bool,
     pub remove_delete_file: bool,
     pub prompt_on_incoming_link: bool,
+    pub show_mini_progress_window: bool,
     pub auto_check_updates: bool,
     pub dismiss_extension_prompt: bool,
     pub appearance: AppearanceSettings,
@@ -247,6 +251,10 @@ pub fn show_settings(
                     ui.checkbox(
                         &mut dlg.prompt_on_incoming_link,
                         "Show Start Download popup when a link is attached",
+                    );
+                    ui.checkbox(
+                        &mut dlg.show_mini_progress_window,
+                        "Show mini download progress window while downloading",
                     );
                     ui.checkbox(
                         &mut dlg.auto_check_updates,
@@ -600,6 +608,7 @@ pub fn show_settings(
                                 confirm_remove: dlg.confirm_remove,
                                 remove_delete_file: dlg.remove_delete_file,
                                 prompt_on_incoming_link: dlg.prompt_on_incoming_link,
+                                show_mini_progress_window: dlg.show_mini_progress_window,
                                 auto_check_updates: dlg.auto_check_updates,
                                 dismiss_extension_prompt: !dlg.show_extension_prompt,
                                 appearance,

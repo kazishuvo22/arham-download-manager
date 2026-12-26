@@ -19,6 +19,7 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::clipboard::ClipboardWatcher;
+use crate::icon::generate_app_icon_rgba;
 use crate::prefs::{AppearanceSettings, GuiPrefs};
 use crate::theme::{apply_theme, Palette, ThemeMode};
 use crate::tray::{TrayAction, TrayController};
@@ -30,6 +31,7 @@ use crate::ui::dialogs::{
 };
 use crate::ui::format::{open_containing_folder, open_file};
 use crate::ui::inspector::{self, InspectorAction};
+use crate::ui::mini_window::{self, MiniWindowAction, MiniWindowState};
 use crate::ui::settings::{self, SettingsAction, SettingsDialog, SettingsTab};
 use crate::ui::{sidebar, toolbar};
 
@@ -63,8 +65,12 @@ pub struct AdmApp {
     pub selected_ids: BTreeSet<String>,
     pub primary_selected_id: Option<String>,
     known_completed_ids: HashSet<String>,
+    known_active_ids: HashSet<String>,
     completed_popups: VecDeque<CompletedNotification>,
     incoming_popups: VecDeque<IncomingDownloadPrompt>,
+    app_icon: Arc<egui::IconData>,
+    pub mini_window: MiniWindowState,
+    pub show_mini_progress_window: bool,
     pub status_filter: StatusFilter,
     pub category_filter: FileCategory,
     pub search_query: String,
@@ -125,6 +131,12 @@ impl AdmApp {
             native_hwnd,
         );
         let minimize_to_tray = prefs.minimize_to_tray && tray.is_some();
+        let (icon_rgba, icon_w, icon_h) = generate_app_icon_rgba();
+        let app_icon = Arc::new(egui::IconData {
+            rgba: icon_rgba,
+            width: icon_w,
+            height: icon_h,
+        });
         let prompt_on_incoming_link = prefs.prompt_on_incoming_link;
         let prompt_on_incoming_flag = Arc::new(AtomicBool::new(prompt_on_incoming_link));
         let settings_prefs = GuiPrefs {
@@ -138,6 +150,7 @@ impl AdmApp {
             confirm_remove: prefs.confirm_remove,
             remove_delete_file: prefs.remove_delete_file,
             prompt_on_incoming_link,
+            show_mini_progress_window: prefs.show_mini_progress_window,
             auto_check_updates: prefs.auto_check_updates,
             skipped_update_version: prefs.skipped_update_version.clone(),
             appearance: appearance.clone(),
@@ -207,6 +220,10 @@ impl AdmApp {
             remove_delete_file: prefs.remove_delete_file,
             prompt_on_incoming_link,
             prompt_on_incoming_flag,
+            show_mini_progress_window: prefs.show_mini_progress_window,
+            known_active_ids: HashSet::new(),
+            app_icon,
+            mini_window: MiniWindowState::default(),
             auto_check_updates: prefs.auto_check_updates,
             skipped_update_version: prefs.skipped_update_version,
             update_dialog: UpdateDialog::default(),
@@ -347,6 +364,7 @@ impl AdmApp {
             confirm_remove: self.confirm_remove,
             remove_delete_file: self.remove_delete_file,
             prompt_on_incoming_link: self.prompt_on_incoming_link,
+            show_mini_progress_window: self.show_mini_progress_window,
             auto_check_updates: self.auto_check_updates,
             skipped_update_version: self.skipped_update_version.clone(),
             appearance: self.appearance.sanitized(),
@@ -449,6 +467,28 @@ impl AdmApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
+                TrayAction::ShowMini => {
+                    let items = self.manager.list_items();
+                    let target_id = items
+                        .iter()
+                        .find(|i| i.status == adm_core::DownloadStatus::Active)
+                        .or_else(|| {
+                            items
+                                .iter()
+                                .find(|i| i.status != adm_core::DownloadStatus::Completed)
+                        })
+                        .map(|i| i.id.clone());
+                    if let Some(id) = target_id {
+                        self.mini_window.open_for(id);
+                    } else {
+                        if let Some(ref tray) = self.tray {
+                            tray.restore_window();
+                        }
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                }
                 TrayAction::PauseAll => self.manager.pause_all(),
                 TrayAction::ResumeAll => self.manager.resume_all(),
                 TrayAction::Quit => {
@@ -543,6 +583,47 @@ impl eframe::App for AdmApp {
         let all_items = self.manager.list_items();
         let active_count = self.manager.active_count();
         let aggregate_speed = self.manager.aggregate_speed_bps();
+
+        // Sync live percentage, tooltip, and status menu row to the system tray.
+        if let Some(ref mut tray) = self.tray {
+            tray.sync_progress(&all_items, aggregate_speed, self.appearance.accent_rgb);
+        }
+
+        // Auto-open mini progress window when a new download starts (unless dismissed).
+        self.known_active_ids.retain(|id| {
+            all_items
+                .iter()
+                .any(|i| &i.id == id && i.status == adm_core::DownloadStatus::Active)
+        });
+        for item in &all_items {
+            if item.status == adm_core::DownloadStatus::Active
+                && self.known_active_ids.insert(item.id.clone())
+                && self.show_mini_progress_window
+                && !self.mini_window.dismissed_ids.contains(&item.id)
+            {
+                self.mini_window.tracked_id = Some(item.id.clone());
+                self.mini_window.open = true;
+            }
+        }
+        if self.mini_window.open {
+            let tracked_ok = self.mini_window.tracked_id.as_deref().is_some_and(|tid| {
+                all_items
+                    .iter()
+                    .any(|i| i.id == tid && i.status != adm_core::DownloadStatus::Completed)
+            });
+            if !tracked_ok {
+                let next_active = all_items
+                    .iter()
+                    .find(|i| i.status == adm_core::DownloadStatus::Active)
+                    .map(|i| i.id.clone());
+                if let Some(next_id) = next_active {
+                    self.mini_window.tracked_id = Some(next_id);
+                } else {
+                    self.mini_window.open = false;
+                    self.mini_window.tracked_id = None;
+                }
+            }
+        }
 
         // Keep selection valid after removals.
         self.selected_ids
@@ -792,6 +873,20 @@ impl eframe::App for AdmApp {
                             self.selected_ids.clear();
                             self.primary_selected_id = None;
                         }
+                        RowAction::DoubleClick(id) => {
+                            self.select_single(id.clone());
+                            if let Some(item) = all_items.iter().find(|i| i.id == id) {
+                                if item.status == adm_core::DownloadStatus::Completed {
+                                    open_file(&item.file_path);
+                                } else {
+                                    self.mini_window.open_for(id);
+                                }
+                            }
+                        }
+                        RowAction::ShowProgress(id) => {
+                            self.select_single(id.clone());
+                            self.mini_window.open_for(id);
+                        }
                         RowAction::Resume(id) => {
                             let _ = self.manager.resume(&id);
                         }
@@ -916,6 +1011,7 @@ impl eframe::App for AdmApp {
                     self.prompt_on_incoming_link = saved.prompt_on_incoming_link;
                     self.prompt_on_incoming_flag
                         .store(saved.prompt_on_incoming_link, Ordering::Relaxed);
+                    self.show_mini_progress_window = saved.show_mini_progress_window;
                     self.auto_check_updates = saved.auto_check_updates;
                     self.dismiss_extension_prompt = saved.dismiss_extension_prompt;
                     self.appearance = saved.appearance.sanitized();
@@ -944,6 +1040,7 @@ impl eframe::App for AdmApp {
                     self.prompt_on_incoming_link = defaults.prompt_on_incoming_link;
                     self.prompt_on_incoming_flag
                         .store(defaults.prompt_on_incoming_link, Ordering::Relaxed);
+                    self.show_mini_progress_window = defaults.show_mini_progress_window;
                     self.auto_check_updates = defaults.auto_check_updates;
                     self.skipped_update_version = defaults.skipped_update_version;
                     self.appearance = defaults.appearance.sanitized();
@@ -1268,14 +1365,70 @@ impl eframe::App for AdmApp {
             }
         }
 
+        if let Some(mini_action) = mini_window::show_mini_window(
+            ctx,
+            &mut self.mini_window,
+            &all_items,
+            pal,
+            &self.app_icon,
+            self.tray.is_some(),
+        ) {
+            match mini_action {
+                MiniWindowAction::Pause(id) => self.manager.pause(&id),
+                MiniWindowAction::Resume(id) => {
+                    let _ = self.manager.resume(&id);
+                }
+                MiniWindowAction::Cancel(id) => self.manager.cancel(&id),
+                MiniWindowAction::Restart(id) => {
+                    self.known_completed_ids.remove(&id);
+                    let _ = self.manager.restart(&id);
+                }
+                MiniWindowAction::SelectTracked(id) => {
+                    self.mini_window.tracked_id = Some(id);
+                }
+                MiniWindowAction::HideOnly => {
+                    if let Some(tid) = self.mini_window.tracked_id.clone() {
+                        self.mini_window.dismissed_ids.insert(tid);
+                    }
+                    self.mini_window.open = false;
+                }
+                MiniWindowAction::MinimizeToTray => {
+                    if let Some(tid) = self.mini_window.tracked_id.clone() {
+                        self.mini_window.dismissed_ids.insert(tid);
+                    }
+                    for item in &all_items {
+                        if item.status == adm_core::DownloadStatus::Active {
+                            self.mini_window.dismissed_ids.insert(item.id.clone());
+                        }
+                    }
+                    self.mini_window.open = false;
+                    if self.minimize_to_tray && self.tray.is_some() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    }
+                }
+                MiniWindowAction::ShowMainWindow => {
+                    if let Some(ref tray) = self.tray {
+                        tray.restore_window();
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+            }
+        }
+
         let incoming_probing = self.incoming_popups.front().is_some_and(|p| p.probing);
         let updating = self.update_progress_rx.is_some() || self.update_check_rx.is_some();
-        let interval =
-            if active_count > 0 || self.add_dialog.probing || incoming_probing || updating {
-                Duration::from_millis(66)
-            } else {
-                Duration::from_millis(250)
-            };
+        let interval = if active_count > 0
+            || self.mini_window.open
+            || self.add_dialog.probing
+            || incoming_probing
+            || updating
+        {
+            Duration::from_millis(66)
+        } else {
+            Duration::from_millis(250)
+        };
         ctx.request_repaint_after(interval);
     }
 

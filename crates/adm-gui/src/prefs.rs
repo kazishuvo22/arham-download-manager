@@ -55,6 +55,7 @@ pub struct GuiPrefs {
     pub confirm_remove: bool,
     pub remove_delete_file: bool,
     pub prompt_on_incoming_link: bool,
+    pub show_mini_progress_window: bool,
     pub auto_check_updates: bool,
     pub skipped_update_version: Option<String>,
     pub appearance: AppearanceSettings,
@@ -73,6 +74,7 @@ impl Default for GuiPrefs {
             confirm_remove: true,
             remove_delete_file: false,
             prompt_on_incoming_link: true,
+            show_mini_progress_window: true,
             auto_check_updates: true,
             skipped_update_version: None,
             appearance: AppearanceSettings::default(),
@@ -171,6 +173,7 @@ mod tests {
             confirm_remove: false,
             remove_delete_file: true,
             prompt_on_incoming_link: false,
+            show_mini_progress_window: false,
             auto_check_updates: false,
             skipped_update_version: Some("0.2.0".into()),
             appearance: AppearanceSettings {
@@ -192,6 +195,7 @@ mod tests {
         assert!(!decoded.confirm_remove);
         assert!(decoded.remove_delete_file);
         assert!(!decoded.prompt_on_incoming_link);
+        assert!(!decoded.show_mini_progress_window);
         assert!(!decoded.auto_check_updates);
         assert_eq!(decoded.skipped_update_version.as_deref(), Some("0.2.0"));
         assert_eq!(decoded.appearance, original.appearance);
@@ -203,6 +207,7 @@ mod tests {
         assert!(decoded.confirm_remove);
         assert!(!decoded.remove_delete_file);
         assert!(decoded.prompt_on_incoming_link);
+        assert!(decoded.show_mini_progress_window);
         assert!(decoded.auto_check_updates);
         assert!(decoded.skipped_update_version.is_none());
     }
