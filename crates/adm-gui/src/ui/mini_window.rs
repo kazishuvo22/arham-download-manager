@@ -308,9 +308,7 @@ pub fn ensure_mini_viewport(
                     .inner_margin(egui::Margin::same(14)),
             )
             .show(mini_ctx, |ui| {
-                if let Some(a) = render_mini_body(ui, selected_item, &unfinished, pct_f32, pal) {
-                    body_action = Some(a);
-                }
+                render_mini_body(ui, selected_item, pct_f32, pal);
             });
 
         // Subtle crisp 1px outer frame border for the borderless window.
@@ -339,11 +337,6 @@ pub fn ensure_mini_viewport(
                         s.restarted_ids.push(id.clone());
                     }
                     let _ = manager.restart(&id);
-                }
-                MiniAction::SelectTracked(id) => {
-                    if let Ok(mut s) = shared.lock() {
-                        s.tracked_id = Some(id);
-                    }
                 }
             }
         }
@@ -414,7 +407,6 @@ enum MiniAction {
     Resume(String),
     Cancel(String),
     Restart(String),
-    SelectTracked(String),
 }
 
 fn render_embedded_mini(
@@ -480,9 +472,7 @@ fn render_embedded_mini(
     .resizable(true)
     .default_size([520.0, 420.0])
     .show(ctx, |ui| {
-        if let Some(a) = render_mini_body(ui, selected_item, &unfinished, pct_f32, pal) {
-            body_action = Some(a);
-        }
+        render_mini_body(ui, selected_item, pct_f32, pal);
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(6.0);
@@ -533,11 +523,6 @@ fn render_embedded_mini(
                     s.restarted_ids.push(id.clone());
                 }
                 let _ = manager.restart(&id);
-            }
-            MiniAction::SelectTracked(id) => {
-                if let Ok(mut s) = shared.lock() {
-                    s.tracked_id = Some(id);
-                }
             }
         }
     }
@@ -642,16 +627,8 @@ fn handle_borderless_resize(ctx: &egui::Context) {
     }
 }
 
-fn render_mini_body(
-    ui: &mut egui::Ui,
-    item: &ManagedDownload,
-    unfinished: &[&ManagedDownload],
-    pct: f32,
-    pal: Palette,
-) -> Option<MiniAction> {
-    let mut action = None;
-
-    // Header: category icon, filename, status pill, and multi-download switcher.
+fn render_mini_body(ui: &mut egui::Ui, item: &ManagedDownload, pct: f32, pal: Palette) {
+    // Header: category icon, filename, and status pill on the right.
     ui.horizontal(|ui| {
         let (ic_rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
         paint_icon(
@@ -661,7 +638,10 @@ fn render_mini_body(
             pal.accent,
         );
         ui.add_space(4.0);
-        let display = truncate_middle(&item.filename, 36);
+        let max_chars = ((ui.available_width() - 108.0) / 7.5)
+            .floor()
+            .clamp(16.0, 48.0) as usize;
+        let display = truncate_middle(&item.filename, max_chars);
         ui.label(
             RichText::new(display)
                 .strong()
@@ -672,30 +652,6 @@ fn render_mini_body(
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             status_pill(ui, item.status, pal);
-            if unfinished.len() > 1 {
-                let idx = unfinished.iter().position(|u| u.id == item.id).unwrap_or(0);
-                if ui
-                    .small_button(">")
-                    .on_hover_text("Next unfinished")
-                    .clicked()
-                {
-                    let next = &unfinished[(idx + 1) % unfinished.len()];
-                    action = Some(MiniAction::SelectTracked(next.id.clone()));
-                }
-                ui.label(
-                    RichText::new(format!("{}/{}", idx + 1, unfinished.len()))
-                        .small()
-                        .color(pal.text_muted),
-                );
-                if ui
-                    .small_button("<")
-                    .on_hover_text("Previous unfinished")
-                    .clicked()
-                {
-                    let prev = &unfinished[(idx + unfinished.len() - 1) % unfinished.len()];
-                    action = Some(MiniAction::SelectTracked(prev.id.clone()));
-                }
-            }
         });
     });
 
@@ -879,8 +835,6 @@ fn render_mini_body(
                     });
             }
         });
-
-    action
 }
 
 fn paint_compact_segments(ui: &mut egui::Ui, item: &ManagedDownload, pal: Palette) {

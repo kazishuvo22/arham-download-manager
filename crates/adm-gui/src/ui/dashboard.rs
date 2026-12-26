@@ -47,8 +47,13 @@ pub fn show(
 
     ui.add_space(2.0);
     // Search & count bar inside a horizontally scrollable row so nothing overlaps when narrow.
+    let right_w_id = egui::Id::new("adm_dashboard_search_right_w");
+    let cached_right_w = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(right_w_id))
+        .unwrap_or(180.0);
     let avail = ui.available_width();
-    let search_w = (avail - 200.0).clamp(150.0, 320.0);
+    let search_w = (avail - cached_right_w - 60.0).clamp(150.0, 320.0);
     egui::ScrollArea::horizontal()
         .id_salt("dashboard_search_scroll")
         .auto_shrink([false, true])
@@ -68,25 +73,33 @@ pub fn show(
                     search_query.clear();
                 }
 
-                let spacer = (ui.available_width() - 150.0).max(12.0);
+                let spacer = (ui.available_width() - cached_right_w - 4.0).max(12.0);
                 ui.add_space(spacer);
 
-                if !selected_ids.is_empty() {
-                    ui.label(
-                        RichText::new(format!("{} selected", selected_ids.len()))
-                            .small()
-                            .strong()
-                            .color(pal.accent),
-                    );
-                    if ui.small_button("Clear sel").clicked() {
-                        action = Some(RowAction::ClearSelection);
+                let right_resp = ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if !selected_ids.is_empty() {
+                        ui.label(
+                            RichText::new(format!("{} selected", selected_ids.len()))
+                                .small()
+                                .strong()
+                                .color(pal.accent),
+                        );
+                        if ui.small_button("Clear sel").clicked() {
+                            action = Some(RowAction::ClearSelection);
+                        }
                     }
+                    ui.label(
+                        RichText::new(format!("{} items", items.len()))
+                            .small()
+                            .color(pal.text_muted),
+                    );
+                });
+                let measured_w = right_resp.response.rect.width();
+                if (measured_w - cached_right_w).abs() > 1.0 {
+                    ui.ctx().data_mut(|d| d.insert_temp(right_w_id, measured_w));
+                    ui.ctx().request_repaint();
                 }
-                ui.label(
-                    RichText::new(format!("{} items", items.len()))
-                        .small()
-                        .color(pal.text_muted),
-                );
             });
         });
 

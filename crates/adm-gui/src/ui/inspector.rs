@@ -166,22 +166,40 @@ pub fn show(
                                             .strong()
                                             .color(pal.text_muted),
                                     );
-                                    let spacer = (ui.available_width() - 165.0).max(8.0);
+                                    let tp_right_id =
+                                        egui::Id::new("adm_inspector_throughput_right_w");
+                                    let cached_tp_w = ui
+                                        .ctx()
+                                        .data(|d| d.get_temp::<f32>(tp_right_id))
+                                        .unwrap_or(180.0);
+                                    let spacer =
+                                        (ui.available_width() - cached_tp_w - 4.0).max(8.0);
                                     ui.add_space(spacer);
-                                    ui.label(RichText::new("Limit:").small().color(pal.text_muted));
-                                    ui.add(
-                                        egui::TextEdit::singleline(speed_input)
-                                            .desired_width(60.0)
-                                            .margin(egui::Margin::symmetric(8, 4))
-                                            .hint_text("0/5M"),
-                                    );
-                                    if ui.small_button("Apply").clicked() {
-                                        if let Ok(bps) = parse_rate(speed_input) {
-                                            action = Some(InspectorAction::SetSpeedLimit {
-                                                id: item.id.clone(),
-                                                bps,
-                                            });
+                                    let right_resp = ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new("Limit:").small().color(pal.text_muted),
+                                        );
+                                        ui.add(
+                                            egui::TextEdit::singleline(speed_input)
+                                                .desired_width(60.0)
+                                                .margin(egui::Margin::symmetric(8, 4))
+                                                .hint_text("0/5M"),
+                                        );
+                                        if ui.small_button("Apply").clicked() {
+                                            if let Ok(bps) = parse_rate(speed_input) {
+                                                action = Some(InspectorAction::SetSpeedLimit {
+                                                    id: item.id.clone(),
+                                                    bps,
+                                                });
+                                            }
                                         }
+                                    });
+                                    let measured_tp_w = right_resp.response.rect.width();
+                                    if (measured_tp_w - cached_tp_w).abs() > 1.0 {
+                                        ui.ctx().data_mut(|d| {
+                                            d.insert_temp(tp_right_id, measured_tp_w)
+                                        });
+                                        ui.ctx().request_repaint();
                                     }
                                 });
                             });
