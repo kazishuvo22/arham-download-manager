@@ -70,6 +70,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "adm-setup"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "flate2",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"

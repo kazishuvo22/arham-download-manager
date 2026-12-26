@@ -31,12 +31,16 @@ foreach ($bin in $Binaries) {
 $PackageName = "arham-download-manager-$Version-windows-x64"
 $StageDir = Join-Path $OutDir $PackageName
 $ZipPath = Join-Path $OutDir "$PackageName.zip"
+$SetupExePath = Join-Path $OutDir "ArhamDownloadManager-$Version-Setup.exe"
 
 if (Test-Path $StageDir) {
     Remove-Item -Path $StageDir -Recurse -Force
 }
 if (Test-Path $ZipPath) {
     Remove-Item -Path $ZipPath -Force
+}
+if (Test-Path $SetupExePath) {
+    Remove-Item -Path $SetupExePath -Force
 }
 
 New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
@@ -73,7 +77,6 @@ if (Test-Path $ExtDest) {
 }
 Copy-Item -Path (Join-Path $SourceDir "browser-extension") -Destination $ExtDest -Recurse -Force
 
-# Add install directory to user PATH idempotently.
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
 if ($null -eq $UserPath) { $UserPath = "" }
 $Parts = $UserPath -split ";" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
@@ -83,18 +86,17 @@ if ($Parts -notcontains $InstallDir) {
     Write-Host "Added $InstallDir to user PATH."
 }
 
-# Create Start Menu shortcut for adm-gui.exe.
 $ProgramsDir = [Environment]::GetFolderPath("Programs")
 $ShortcutPath = Join-Path $ProgramsDir "Arham Download Manager.lnk"
 $WshShell = New-Object -ComObject WScript.Shell
 $Shortcut = $WshShell.CreateShortcut($ShortcutPath)
 $Shortcut.TargetPath = Join-Path $InstallDir "adm-gui.exe"
 $Shortcut.WorkingDirectory = $InstallDir
+$Shortcut.IconLocation = (Join-Path $InstallDir "adm-gui.exe") + ",0"
 $Shortcut.Description = "Arham Download Manager"
 $Shortcut.Save()
 Write-Host "Created Start Menu shortcut: $ShortcutPath"
 
-# Register WebExtensions Native Messaging host.
 $HostExe = Join-Path $InstallDir "adm-native-host.exe"
 if ([string]::IsNullOrWhiteSpace($ExtensionId)) {
     & $HostExe --install
@@ -147,20 +149,76 @@ if ($Leaked) {
     throw "Debug companion files detected in staging directory: $($Leaked.FullName -join ', ')"
 }
 
+# 1. Build portable .zip archive.
 Compress-Archive -Path "$StageDir\*" -DestinationPath $ZipPath -Force
 
-$SumsPath = Join-Path $OutDir "SHA256SUMS.txt"
-$ZipHash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLower()
-$Entry = "$ZipHash  $(Split-Path $ZipPath -Leaf)"
+$Generated = @($ZipPath)
 
+# 2. Build self-extracting graphical Setup.exe when adm-setup.exe is available.
+$SetupStub = Join-Path $TargetDir "adm-setup.exe"
+if (Test-Path $SetupStub) {
+    $PayloadFiles = @(
+        Get-ChildItem -Path $StageDir -Recurse -File |
+            Where-Object { $_.Name -notin @("install.ps1", "uninstall.ps1") } |
+            Sort-Object FullName
+    )
+
+    $MemStream = New-Object System.IO.MemoryStream
+    $GzipStream = New-Object System.IO.Compression.GZipStream(
+        $MemStream,
+        [System.IO.Compression.CompressionLevel]::Optimal,
+        $true
+    )
+
+    $CountBytes = [BitConverter]::GetBytes([UInt32]$PayloadFiles.Count)
+    $GzipStream.Write($CountBytes, 0, $CountBytes.Length)
+
+    $StagePrefix = (Resolve-Path $StageDir).Path.TrimEnd('\') + '\'
+    foreach ($file in $PayloadFiles) {
+        $RelPath = $file.FullName.Substring($StagePrefix.Length).Replace('\', '/')
+        $PathBytes = [System.Text.Encoding]::UTF8.GetBytes($RelPath)
+        $PathLenBytes = [BitConverter]::GetBytes([UInt32]$PathBytes.Length)
+        $DataBytes = [System.IO.File]::ReadAllBytes($file.FullName)
+        $DataLenBytes = [BitConverter]::GetBytes([UInt64]$DataBytes.Length)
+
+        $GzipStream.Write($PathLenBytes, 0, $PathLenBytes.Length)
+        $GzipStream.Write($PathBytes, 0, $PathBytes.Length)
+        $GzipStream.Write($DataLenBytes, 0, $DataLenBytes.Length)
+        $GzipStream.Write($DataBytes, 0, $DataBytes.Length)
+    }
+
+    $GzipStream.Dispose()
+    $PayloadBytes = $MemStream.ToArray()
+    $MemStream.Dispose()
+
+    $MagicBytes = [System.Text.Encoding]::ASCII.GetBytes("ADMSETP1")
+    $PayloadLenBytes = [BitConverter]::GetBytes([UInt64]$PayloadBytes.Length)
+
+    Copy-Item -Path $SetupStub -Destination $SetupExePath -Force
+    $OutStream = [System.IO.File]::Open($SetupExePath, [System.IO.FileMode]::Append)
+    $OutStream.Write($PayloadBytes, 0, $PayloadBytes.Length)
+    $OutStream.Write($PayloadLenBytes, 0, $PayloadLenBytes.Length)
+    $OutStream.Write($MagicBytes, 0, $MagicBytes.Length)
+    $OutStream.Dispose()
+
+    $Generated += $SetupExePath
+} else {
+    Write-Host "adm-setup.exe not found at $SetupStub; skipping Setup.exe generation."
+}
+
+# Update dist/SHA256SUMS.txt
+$SumsPath = Join-Path $OutDir "SHA256SUMS.txt"
 $Existing = @()
 if (Test-Path $SumsPath) {
-    $Existing = Get-Content $SumsPath | Where-Object {
-        $_ -notmatch [regex]::Escape((Split-Path $ZipPath -Leaf)) -and -not [string]::IsNullOrWhiteSpace($_)
-    }
+    $Existing = Get-Content $SumsPath | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
 }
-Set-Content -Path $SumsPath -Value (@($Existing) + $Entry) -Encoding ASCII
-
-$ZipSize = (Get-Item $ZipPath).Length
-Write-Host "Packaged: $ZipPath ($ZipSize bytes)"
-Write-Host "SHA-256 : $ZipHash"
+foreach ($artifact in $Generated) {
+    $Leaf = Split-Path $artifact -Leaf
+    $Hash = (Get-FileHash -Path $artifact -Algorithm SHA256).Hash.ToLower()
+    $Existing = @($Existing | Where-Object { $_ -notmatch [regex]::Escape($Leaf) })
+    $Existing += "$Hash  $Leaf"
+    $Size = (Get-Item $artifact).Length
+    Write-Host "Packaged: $artifact ($Size bytes)"
+    Write-Host "SHA-256 : $Hash"
+}
+Set-Content -Path $SumsPath -Value $Existing -Encoding ASCII
