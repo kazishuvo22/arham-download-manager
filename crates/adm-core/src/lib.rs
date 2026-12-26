@@ -4,6 +4,7 @@ pub mod category;
 pub mod config;
 pub mod engine;
 pub mod error;
+pub mod ipc;
 pub mod probe;
 pub mod queue;
 pub mod scheduler;
@@ -20,6 +21,10 @@ pub use category::FileCategory;
 pub use config::DownloadConfig;
 pub use engine::{generate_download_id, ControlHandle, DownloadEngine, DownloadOutcome};
 pub use error::{AdmError, Result};
+pub use ipc::{
+    default_ipc_endpoint_path, read_endpoint, IpcClient, IpcEndpoint, IpcEnvelope, IpcRequest,
+    IpcResponse, IpcServer,
+};
 pub use probe::{probe_url, ProbeResult};
 pub use queue::{DownloadManager, ManagedDownload};
 pub use scheduler::SegmentCoordinator;

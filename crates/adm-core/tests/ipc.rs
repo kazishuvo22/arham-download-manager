@@ -1,0 +1,155 @@
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use adm_core::{
+    read_endpoint, DownloadConfig, DownloadManager, DownloadStatus, IpcClient, IpcEnvelope,
+    IpcRequest, IpcResponse, IpcServer,
+};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::Handle;
+use tokio::sync::mpsc;
+
+fn unique_dir(tag: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let d = std::env::temp_dir().join(format!("adm_ipc_{tag}_{nanos}"));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+async fn start_echo_header_server(
+    payload: Vec<u8>,
+) -> (
+    String,
+    Arc<Mutex<Vec<String>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let data = Arc::new(payload);
+    let seen_clone = Arc::clone(&seen);
+
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let d = Arc::clone(&data);
+            let s = Arc::clone(&seen_clone);
+            tokio::spawn(async move {
+                let mut buf = Vec::with_capacity(2048);
+                let mut tmp = [0u8; 512];
+                loop {
+                    let n = match socket.read(&mut tmp).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => n,
+                    };
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&buf).into_owned();
+                s.lock().unwrap().push(text.clone());
+                let is_head = text.starts_with("HEAD ");
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    d.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+                if !is_head {
+                    let _ = socket.write_all(&d).await;
+                }
+            });
+        }
+    });
+
+    (addr, seen, handle)
+}
+
+#[tokio::test]
+async fn ipc_ping_auth_and_enqueue_with_headers() {
+    let dir = unique_dir("handoff");
+    let db = dir.join("state.db");
+    let ep_path = dir.join("ipc_endpoint.json");
+    let (addr, seen_headers, srv) = start_echo_header_server(vec![0x42u8; 64 * 1024]).await;
+
+    let mgr = DownloadManager::new(db, 2, DownloadConfig::default(), Handle::current()).unwrap();
+    let (notify_tx, mut notify_rx) = mpsc::unbounded_channel();
+    let server = IpcServer::start(
+        mgr.clone(),
+        dir.clone(),
+        ep_path.clone(),
+        &Handle::current(),
+        Some(notify_tx),
+    )
+    .unwrap();
+
+    // 1. Valid Ping.
+    let pong = IpcClient::send(&ep_path, IpcRequest::Ping).await.unwrap();
+    assert!(matches!(pong, IpcResponse::Pong { .. }));
+
+    // 2. Invalid token must be rejected.
+    let ep = read_endpoint(&ep_path).unwrap();
+    let mut raw = TcpStream::connect(("127.0.0.1", ep.port)).await.unwrap();
+    let bad_env = serde_json::to_vec(&IpcEnvelope {
+        token: "000000".into(),
+        request: IpcRequest::Ping,
+    })
+    .unwrap();
+    raw.write_all(&bad_env).await.unwrap();
+    raw.write_all(b"\n").await.unwrap();
+    let mut reader = BufReader::new(raw);
+    let mut line = String::new();
+    reader.read_line(&mut line).await.unwrap();
+    let bad_resp: IpcResponse = serde_json::from_str(&line).unwrap();
+    assert!(matches!(bad_resp, IpcResponse::Error { .. }));
+
+    // 3. Valid Enqueue with Referer & Cookie headers.
+    let resp = IpcClient::send(
+        &ep_path,
+        IpcRequest::Enqueue {
+            url: format!("{addr}/archive.zip"),
+            filename: Some("archive.zip".into()),
+            referrer: Some("https://origin.example/page".into()),
+            user_agent: Some("AdmBrowserTest/1.0".into()),
+            cookies: Some("sid=xyz123".into()),
+            headers: vec![],
+            connections: Some(2),
+            output_dir: Some(dir.to_string_lossy().into_owned()),
+        },
+    )
+    .await
+    .unwrap();
+
+    let dl_id = match resp {
+        IpcResponse::Enqueued { download_id, .. } => download_id,
+        other => panic!("expected Enqueued, got {other:?}"),
+    };
+    assert_eq!(notify_rx.recv().await.unwrap(), dl_id);
+
+    let mut completed = false;
+    for _ in 0..100 {
+        if mgr.get_item(&dl_id).unwrap().status == DownloadStatus::Completed {
+            completed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(completed, "IPC-enqueued download should complete");
+
+    let recorded = seen_headers.lock().unwrap().join("\n").to_ascii_lowercase();
+    assert!(recorded.contains("referer: https://origin.example/page"));
+    assert!(recorded.contains("cookie: sid=xyz123"));
+    assert!(recorded.contains("user-agent: admbrowsertest/1.0"));
+
+    drop(server);
+    assert!(!ep_path.exists(), "endpoint file should be removed on drop");
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
