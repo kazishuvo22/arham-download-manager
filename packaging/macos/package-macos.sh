@@ -45,15 +45,24 @@ cp README.md LICENSE NOTICE "${APP_DIR}/Contents/Resources/"
 
 sed "s/__VERSION__/${VERSION}/g" "${SCRIPT_DIR}/Info.plist" > "${APP_DIR}/Contents/Info.plist"
 
-if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1 && [[ -f browser-extension/icons/icon128.png ]]; then
+ICON_SRC=""
+if [[ -f assets/icon-256.png ]]; then
+  ICON_SRC="assets/icon-256.png"
+elif [[ -f browser-extension/icons/icon128.png ]]; then
+  ICON_SRC="browser-extension/icons/icon128.png"
+fi
+
+if command -v sips >/dev/null 2>&1 && command -v iconutil >/dev/null 2>&1 && [[ -n "${ICON_SRC}" ]]; then
   ICONSET="${OUT_DIR}/AppIcon.iconset"
   rm -rf "${ICONSET}"
   mkdir -p "${ICONSET}"
-  sips -z 16 16 browser-extension/icons/icon128.png --out "${ICONSET}/icon_16x16.png" >/dev/null
-  sips -z 32 32 browser-extension/icons/icon128.png --out "${ICONSET}/icon_16x16@2x.png" >/dev/null
-  sips -z 32 32 browser-extension/icons/icon128.png --out "${ICONSET}/icon_32x32.png" >/dev/null
-  sips -z 64 64 browser-extension/icons/icon128.png --out "${ICONSET}/icon_32x32@2x.png" >/dev/null
-  sips -z 128 128 browser-extension/icons/icon128.png --out "${ICONSET}/icon_128x128.png" >/dev/null
+  sips -z 16 16 "${ICON_SRC}" --out "${ICONSET}/icon_16x16.png" >/dev/null
+  sips -z 32 32 "${ICON_SRC}" --out "${ICONSET}/icon_16x16@2x.png" >/dev/null
+  sips -z 32 32 "${ICON_SRC}" --out "${ICONSET}/icon_32x32.png" >/dev/null
+  sips -z 64 64 "${ICON_SRC}" --out "${ICONSET}/icon_32x32@2x.png" >/dev/null
+  sips -z 128 128 "${ICON_SRC}" --out "${ICONSET}/icon_128x128.png" >/dev/null
+  sips -z 256 256 "${ICON_SRC}" --out "${ICONSET}/icon_128x128@2x.png" >/dev/null
+  sips -z 256 256 "${ICON_SRC}" --out "${ICONSET}/icon_256x256.png" >/dev/null
   iconutil -c icns "${ICONSET}" -o "${APP_DIR}/Contents/Resources/AppIcon.icns"
   rm -rf "${ICONSET}"
 fi

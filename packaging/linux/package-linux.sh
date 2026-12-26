@@ -47,6 +47,8 @@ cp "${TARGET_DIR}/adm-gui" "${TARGET_DIR}/adm" "${TARGET_DIR}/adm-native-host" "
 chmod +x "${STAGE_DIR}/adm-gui" "${STAGE_DIR}/adm" "${STAGE_DIR}/adm-native-host"
 cp "${SCRIPT_DIR}/arham-download-manager.desktop" "${STAGE_DIR}/"
 cp browser-extension/icons/icon128.png "${STAGE_DIR}/arham-download-manager.png"
+cp assets/icon-256.png "${STAGE_DIR}/arham-download-manager-256.png"
+cp assets/icon.svg "${STAGE_DIR}/arham-download-manager.svg"
 cp -R browser-extension "${STAGE_DIR}/browser-extension"
 cp README.md LICENSE NOTICE "${STAGE_DIR}/"
 
@@ -57,12 +59,16 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="${HOME}/.local/bin"
 APP_DIR="${HOME}/.local/share/applications"
 ICON_DIR="${HOME}/.local/share/icons/hicolor/128x128/apps"
+ICON_256_DIR="${HOME}/.local/share/icons/hicolor/256x256/apps"
+ICON_SVG_DIR="${HOME}/.local/share/icons/hicolor/scalable/apps"
 EXT_DIR="${HOME}/.local/share/arham-download-manager/browser-extension"
 
-mkdir -p "${BIN_DIR}" "${APP_DIR}" "${ICON_DIR}" "$(dirname "${EXT_DIR}")"
+mkdir -p "${BIN_DIR}" "${APP_DIR}" "${ICON_DIR}" "${ICON_256_DIR}" "${ICON_SVG_DIR}" "$(dirname "${EXT_DIR}")"
 install -m 755 "${SRC}/adm-gui" "${SRC}/adm" "${SRC}/adm-native-host" "${BIN_DIR}/"
 install -m 644 "${SRC}/arham-download-manager.desktop" "${APP_DIR}/"
 install -m 644 "${SRC}/arham-download-manager.png" "${ICON_DIR}/"
+install -m 644 "${SRC}/arham-download-manager-256.png" "${ICON_256_DIR}/arham-download-manager.png"
+install -m 644 "${SRC}/arham-download-manager.svg" "${ICON_SVG_DIR}/"
 rm -rf "${EXT_DIR}"
 cp -R "${SRC}/browser-extension" "${EXT_DIR}"
 
@@ -85,6 +91,8 @@ fi
 rm -f "${BIN_DIR}/adm-gui" "${BIN_DIR}/adm" "${BIN_DIR}/adm-native-host"
 rm -f "${HOME}/.local/share/applications/arham-download-manager.desktop"
 rm -f "${HOME}/.local/share/icons/hicolor/128x128/apps/arham-download-manager.png"
+rm -f "${HOME}/.local/share/icons/hicolor/256x256/apps/arham-download-manager.png"
+rm -f "${HOME}/.local/share/icons/hicolor/scalable/apps/arham-download-manager.svg"
 rm -rf "${HOME}/.local/share/arham-download-manager/browser-extension"
 echo "Uninstalled Arham Download Manager."
 EOF
@@ -102,11 +110,15 @@ if command -v dpkg-deb >/dev/null 2>&1; then
            "${DEB_ROOT}/usr/bin" \
            "${DEB_ROOT}/usr/share/applications" \
            "${DEB_ROOT}/usr/share/icons/hicolor/128x128/apps" \
+           "${DEB_ROOT}/usr/share/icons/hicolor/256x256/apps" \
+           "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps" \
            "${DEB_ROOT}/usr/share/arham-download-manager"
 
   install -m 755 "${TARGET_DIR}/adm-gui" "${TARGET_DIR}/adm" "${TARGET_DIR}/adm-native-host" "${DEB_ROOT}/usr/bin/"
   install -m 644 "${SCRIPT_DIR}/arham-download-manager.desktop" "${DEB_ROOT}/usr/share/applications/"
   install -m 644 browser-extension/icons/icon128.png "${DEB_ROOT}/usr/share/icons/hicolor/128x128/apps/arham-download-manager.png"
+  install -m 644 assets/icon-256.png "${DEB_ROOT}/usr/share/icons/hicolor/256x256/apps/arham-download-manager.png"
+  install -m 644 assets/icon.svg "${DEB_ROOT}/usr/share/icons/hicolor/scalable/apps/arham-download-manager.svg"
   cp -R browser-extension "${DEB_ROOT}/usr/share/arham-download-manager/browser-extension"
 
   cat > "${DEB_ROOT}/DEBIAN/control" <<EOF
