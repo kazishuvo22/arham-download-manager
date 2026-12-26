@@ -149,6 +149,14 @@ python packaging/extension/package-extension.py
 python packaging/extension/package-extension.py --target edge
 ```
 
+### Extension Store Publishing
+
+Copy [`.env.example`](.env.example) to `.env` (gitignored) and configure credentials for the target store. Each store has its own dedicated publisher script and command guide:
+
+| Store | Publisher Script | Guide | Quick Command |
+| :--- | :--- | :--- | :--- |
+| **Microsoft Edge Add-ons** (Publish API v1.1) | [packaging/extension/publish/edge.py](packaging/extension/publish/edge.py) | [docs/publishing/edge.md](docs/publishing/edge.md) | `python packaging/extension/publish/edge.py` |
+
 ```bash
 # macOS / Linux packaging
 bash packaging/macos/package-macos.sh

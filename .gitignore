@@ -1,6 +1,9 @@
 /target
 /dist
 *.zip
+.env
+.env.*
+!.env.example
 *.admpart
 *.db
 *.db-wal
