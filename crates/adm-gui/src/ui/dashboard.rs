@@ -63,15 +63,8 @@ pub fn show(
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         let (badge, _) =
-                            ui.allocate_exact_size(Vec2::splat(52.0), egui::Sense::hover());
-                        ui.painter()
-                            .rect_filled(badge, CornerRadius::same(14), pal.accent_soft);
-                        paint_icon(
-                            ui.painter(),
-                            badge.shrink(12.0),
-                            IconKind::Download,
-                            pal.accent,
-                        );
+                            ui.allocate_exact_size(Vec2::splat(56.0), egui::Sense::hover());
+                        paint_icon(ui.painter(), badge, IconKind::Logo, pal.accent);
                         ui.add_space(12.0);
                         ui.label(
                             RichText::new("Ready for super-fast downloads")

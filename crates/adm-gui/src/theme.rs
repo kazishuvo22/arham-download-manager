@@ -170,7 +170,12 @@ pub fn apply_theme(ctx: &egui::Context, raw_app: &AppearanceSettings) {
     style.spacing.button_padding = egui::vec2(app.button_padding_x, app.button_padding_y);
     style.spacing.interact_size.y = (fs + app.button_padding_y * 2.0).max(26.0);
     style.spacing.window_margin = Margin::same(14);
-    ctx.set_style(style);
+    let egui_theme = match app.theme_mode {
+        ThemeMode::Dark => egui::Theme::Dark,
+        ThemeMode::Light => egui::Theme::Light,
+    };
+    ctx.set_theme(egui_theme);
+    ctx.set_style_of(egui_theme, style);
 }
 
 fn blend(base: Color32, tint: Color32, alpha: f32) -> Color32 {
