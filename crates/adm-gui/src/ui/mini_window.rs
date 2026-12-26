@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,105 +12,150 @@ use crate::theme::Palette;
 use crate::ui::format::{format_bytes, format_eta, format_speed};
 use crate::ui::icons::{icon_button, paint_icon, status_pill, IconKind};
 
-/// Stable viewport ID for the independent mini download progress window.
-pub fn mini_viewport_id() -> ViewportId {
-    ViewportId::from_hash_of("adm_mini_progress_window")
+/// Stable viewport ID for an individual download's mini progress window.
+pub fn mini_viewport_id_for(id: &str) -> ViewportId {
+    ViewportId::from_hash_of(("adm_mini_progress_window", id))
 }
 
-/// Shared state synchronized between the main window, the deferred mini progress viewport,
+/// Per-download state for one independent mini progress window.
+#[derive(Debug, Default, Clone)]
+pub struct MiniWindowSlot {
+    pub visible: bool,
+    pub last_title: String,
+    pub hwnd: Option<isize>,
+}
+
+/// Shared state synchronized between the main window, each deferred mini progress viewport,
 /// and the system tray controller.
 #[derive(Debug)]
 pub struct MiniSharedState {
-    pub visible: bool,
-    pub tracked_id: Option<String>,
+    pub slots: BTreeMap<String, MiniWindowSlot>,
     pub dismissed_ids: HashSet<String>,
     pub palette: Palette,
-    pub last_title: String,
-    pub mini_hwnd: Option<isize>,
     pub restarted_ids: Vec<String>,
 }
 
 impl MiniSharedState {
     pub fn new(palette: Palette) -> Self {
         Self {
-            visible: false,
-            tracked_id: None,
+            slots: BTreeMap::new(),
             dismissed_ids: HashSet::new(),
             palette,
-            last_title: String::new(),
-            mini_hwnd: None,
             restarted_ids: Vec::new(),
         }
     }
 
-    pub fn open_for(&mut self, id: String) {
-        self.dismissed_ids.remove(&id);
-        self.tracked_id = Some(id);
-        self.visible = true;
+    pub fn open_for(&mut self, id: &str) {
+        self.dismissed_ids.remove(id);
+        self.slots.entry(id.to_string()).or_default().visible = true;
+    }
+
+    pub fn hwnd_for(&self, id: &str) -> Option<isize> {
+        self.slots.get(id).and_then(|s| s.hwnd)
+    }
+
+    pub fn any_visible(&self) -> bool {
+        self.slots.values().any(|s| s.visible)
     }
 }
 
-/// Registers (or keeps alive) the independent deferred OS viewport for the mini progress window.
+/// Registers (or keeps alive) an independent deferred OS viewport for one download.
 ///
-/// Using `show_viewport_deferred` keeps the mini window responsive and repainting on its own
-/// loop even while the main window is hidden in the system tray.
-pub fn ensure_mini_viewport(
+/// Each download gets its own `ViewportId` and native window so multiple downloads can be
+/// monitored side-by-side even while the main window is hidden in the system tray.
+#[allow(clippy::too_many_arguments)]
+pub fn ensure_mini_viewport_for(
     ctx: &egui::Context,
+    download_id: String,
+    slot_index: usize,
     shared: Arc<Mutex<MiniSharedState>>,
     manager: DownloadManager,
     app_icon: &Arc<egui::IconData>,
     main_hwnd: Option<isize>,
     has_tray: bool,
 ) {
+    let short_id: String = download_id.chars().take(8).collect();
+    let offset = (slot_index % 6) as f32 * 36.0;
+    let init_pos = [120.0 + offset, 90.0 + offset];
+
     let builder = egui::ViewportBuilder::default()
-        .with_title("Arham — Download Progress")
+        .with_title(format!("Arham — Download Progress [{short_id}]"))
         .with_decorations(false)
+        .with_position(init_pos)
         .with_inner_size([540.0, 440.0])
         .with_min_inner_size([460.0, 360.0])
         .with_resizable(true)
         .with_icon(Arc::clone(app_icon));
 
-    ctx.show_viewport_deferred(mini_viewport_id(), builder, move |mini_ctx, class| {
+    let vp_id = mini_viewport_id_for(&download_id);
+    ctx.show_viewport_deferred(vp_id, builder, move |mini_ctx, class| {
         if class == ViewportClass::Embedded {
-            render_embedded_mini(mini_ctx, &shared, &manager, main_hwnd, has_tray);
+            render_embedded_mini(
+                mini_ctx,
+                &download_id,
+                &shared,
+                &manager,
+                main_hwnd,
+                has_tray,
+            );
             return;
         }
 
-        // Capture the native Win32 HWND once so the tray thread can restore the mini window
-        // directly without waking a hidden main window.
+        // Capture the native Win32 HWND once so the tray thread can restore this exact mini
+        // window directly without waking a hidden main window or colliding with other slots.
         #[cfg(windows)]
         {
-            let needs_hwnd = shared.lock().is_ok_and(|s| s.mini_hwnd.is_none());
+            let needs_hwnd = shared
+                .lock()
+                .is_ok_and(|s| s.hwnd_for(&download_id).is_none());
             if needs_hwnd {
-                if let Some(h) = capture_mini_hwnd(main_hwnd) {
+                let exclude: Vec<isize> = shared
+                    .lock()
+                    .ok()
+                    .map(|s| {
+                        let mut v = Vec::new();
+                        if let Some(mh) = main_hwnd {
+                            v.push(mh);
+                        }
+                        for (other_id, slot) in &s.slots {
+                            if other_id != &download_id {
+                                if let Some(oh) = slot.hwnd {
+                                    v.push(oh);
+                                }
+                            }
+                        }
+                        v
+                    })
+                    .unwrap_or_default();
+                if let Some(h) = capture_mini_hwnd(&exclude, &short_id) {
                     if let Ok(mut s) = shared.lock() {
-                        s.mini_hwnd = Some(h);
+                        s.slots.entry(download_id.clone()).or_default().hwnd = Some(h);
                     }
                 }
             }
         }
 
-        // Always intercept OS close requests and hide the mini window instead of destroying
-        // the viewport or pausing/canceling the download.
+        // Always intercept OS close requests and hide only this mini window instead of
+        // destroying the viewport or pausing/canceling the download.
         if mini_ctx.input(|i| i.viewport().close_requested()) {
             mini_ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             if let Ok(mut s) = shared.lock() {
-                if let Some(tid) = s.tracked_id.clone() {
-                    s.dismissed_ids.insert(tid);
-                }
-                s.visible = false;
+                s.slots.entry(download_id.clone()).or_default().visible = false;
+                s.dismissed_ids.insert(download_id.clone());
             }
             return;
         }
 
-        let (visible, tracked_id, pal, last_title) = match shared.lock() {
-            Ok(s) => (
-                s.visible,
-                s.tracked_id.clone(),
-                s.palette,
-                s.last_title.clone(),
-            ),
+        let (visible, pal, last_title) = match shared.lock() {
+            Ok(s) => {
+                let slot = s.slots.get(&download_id);
+                (
+                    slot.is_some_and(|sl| sl.visible),
+                    s.palette,
+                    slot.map(|sl| sl.last_title.clone()).unwrap_or_default(),
+                )
+            }
             Err(_) => return,
         };
 
@@ -119,39 +164,18 @@ pub fn ensure_mini_viewport(
         }
 
         let items = manager.list_items();
-        let unfinished: Vec<&ManagedDownload> = items
+        let Some(selected_item) = items
             .iter()
-            .filter(|i| i.status != DownloadStatus::Completed)
-            .collect();
-
-        let Some(selected_item) = tracked_id
-            .as_deref()
-            .and_then(|id| {
-                items
-                    .iter()
-                    .find(|i| i.id == id && i.status != DownloadStatus::Completed)
-            })
-            .or_else(|| {
-                unfinished
-                    .iter()
-                    .copied()
-                    .find(|i| i.status == DownloadStatus::Active)
-            })
-            .or_else(|| unfinished.first().copied())
+            .find(|i| i.id == download_id && i.status != DownloadStatus::Completed)
         else {
             if let Ok(mut s) = shared.lock() {
-                s.visible = false;
-                s.tracked_id = None;
+                if let Some(slot) = s.slots.get_mut(&download_id) {
+                    slot.visible = false;
+                }
             }
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             return;
         };
-
-        if tracked_id.as_deref() != Some(selected_item.id.as_str()) {
-            if let Ok(mut s) = shared.lock() {
-                s.tracked_id = Some(selected_item.id.clone());
-            }
-        }
 
         let pct_f32 = selected_item
             .total_bytes
@@ -169,21 +193,21 @@ pub fn ensure_mini_viewport(
         if os_title != last_title {
             mini_ctx.send_viewport_cmd(ViewportCommand::Title(os_title.clone()));
             if let Ok(mut s) = shared.lock() {
-                s.last_title = os_title;
+                s.slots.entry(download_id.clone()).or_default().last_title = os_title;
             }
         }
 
-        // Enable resizing on all edges and corners of the borderless window.
         handle_borderless_resize(mini_ctx);
 
-        let mut hide_mini_only = false;
-        let mut hide_and_dismiss_active = false;
+        let mut hide_this_mini = false;
         let mut show_main_window = false;
         let mut minimize_to_taskbar = false;
         let mut body_action = None;
 
+        let id_salt = egui::Id::new(("adm_mini_vp", &download_id));
+
         // 1. Custom draggable title bar with [Minimize to Tray] directly beside [_] and [X].
-        egui::TopBottomPanel::top("adm_mini_titlebar")
+        egui::TopBottomPanel::top(id_salt.with("titlebar"))
             .exact_height(36.0)
             .frame(
                 egui::Frame::NONE
@@ -234,7 +258,7 @@ pub fn ensure_mini_viewport(
                         if titlebar_icon_btn(ui, IconKind::WindowClose, "Close", true, pal)
                             .clicked()
                         {
-                            hide_mini_only = true;
+                            hide_this_mini = true;
                         }
                         if titlebar_icon_btn(ui, IconKind::WindowMinimize, "Minimize", false, pal)
                             .clicked()
@@ -251,14 +275,14 @@ pub fn ensure_mini_viewport(
                             )
                             .clicked()
                         {
-                            hide_and_dismiss_active = true;
+                            hide_this_mini = true;
                         }
                     });
                 });
             });
 
         // 2. Pinned bottom footer so buttons are never clipped at any window size.
-        egui::TopBottomPanel::bottom("adm_mini_footer")
+        egui::TopBottomPanel::bottom(id_salt.with("footer"))
             .frame(
                 egui::Frame::NONE
                     .fill(pal.surface_alt)
@@ -316,7 +340,7 @@ pub fn ensure_mini_viewport(
         mini_ctx
             .layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
-                egui::Id::new("adm_mini_border"),
+                id_salt.with("border"),
             ))
             .rect_stroke(
                 full_rect,
@@ -334,6 +358,7 @@ pub fn ensure_mini_viewport(
                 MiniAction::Cancel(id) => manager.cancel(&id),
                 MiniAction::Restart(id) => {
                     if let Ok(mut s) = shared.lock() {
+                        s.dismissed_ids.remove(&id);
                         s.restarted_ids.push(id.clone());
                     }
                     let _ = manager.restart(&id);
@@ -345,28 +370,10 @@ pub fn ensure_mini_viewport(
             mini_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
         }
 
-        if hide_mini_only {
+        if hide_this_mini {
             if let Ok(mut s) = shared.lock() {
-                if let Some(tid) = s.tracked_id.clone() {
-                    s.dismissed_ids.insert(tid);
-                }
-                s.visible = false;
-            }
-            mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            return;
-        }
-
-        if hide_and_dismiss_active {
-            if let Ok(mut s) = shared.lock() {
-                if let Some(tid) = s.tracked_id.clone() {
-                    s.dismissed_ids.insert(tid);
-                }
-                for item in &items {
-                    if item.status == DownloadStatus::Active {
-                        s.dismissed_ids.insert(item.id.clone());
-                    }
-                }
-                s.visible = false;
+                s.slots.entry(download_id.clone()).or_default().visible = false;
+                s.dismissed_ids.insert(download_id.clone());
             }
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             return;
@@ -374,15 +381,8 @@ pub fn ensure_mini_viewport(
 
         if show_main_window {
             if let Ok(mut s) = shared.lock() {
-                if let Some(tid) = s.tracked_id.clone() {
-                    s.dismissed_ids.insert(tid);
-                }
-                for item in &items {
-                    if item.status == DownloadStatus::Active {
-                        s.dismissed_ids.insert(item.id.clone());
-                    }
-                }
-                s.visible = false;
+                s.slots.entry(download_id.clone()).or_default().visible = false;
+                s.dismissed_ids.insert(download_id.clone());
             }
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             crate::tray::restore_native_window(main_hwnd);
@@ -411,37 +411,26 @@ enum MiniAction {
 
 fn render_embedded_mini(
     ctx: &egui::Context,
+    download_id: &str,
     shared: &Arc<Mutex<MiniSharedState>>,
     manager: &DownloadManager,
     main_hwnd: Option<isize>,
     has_tray: bool,
 ) {
-    let (visible, tracked_id, pal) = match shared.lock() {
-        Ok(s) => (s.visible, s.tracked_id.clone(), s.palette),
+    let (visible, pal) = match shared.lock() {
+        Ok(s) => (
+            s.slots.get(download_id).is_some_and(|sl| sl.visible),
+            s.palette,
+        ),
         Err(_) => return,
     };
     if !visible {
         return;
     }
     let items = manager.list_items();
-    let unfinished: Vec<&ManagedDownload> = items
+    let Some(selected_item) = items
         .iter()
-        .filter(|i| i.status != DownloadStatus::Completed)
-        .collect();
-    let Some(selected_item) = tracked_id
-        .as_deref()
-        .and_then(|id| {
-            items
-                .iter()
-                .find(|i| i.id == id && i.status != DownloadStatus::Completed)
-        })
-        .or_else(|| {
-            unfinished
-                .iter()
-                .copied()
-                .find(|i| i.status == DownloadStatus::Active)
-        })
-        .or_else(|| unfinished.first().copied())
+        .find(|i| i.id == download_id && i.status != DownloadStatus::Completed)
     else {
         return;
     };
@@ -466,7 +455,7 @@ fn render_embedded_mini(
         "{pct_text} — {}",
         truncate_middle(&selected_item.filename, 34)
     ))
-    .id(egui::Id::new("adm_mini_progress_embedded"))
+    .id(egui::Id::new(("adm_mini_progress_embedded", download_id)))
     .open(&mut keep_open)
     .collapsible(false)
     .resizable(true)
@@ -520,6 +509,7 @@ fn render_embedded_mini(
             MiniAction::Cancel(id) => manager.cancel(&id),
             MiniAction::Restart(id) => {
                 if let Ok(mut s) = shared.lock() {
+                    s.dismissed_ids.remove(&id);
                     s.restarted_ids.push(id.clone());
                 }
                 let _ = manager.restart(&id);
@@ -529,17 +519,8 @@ fn render_embedded_mini(
 
     if !keep_open || hide_for_tray || focus_main {
         if let Ok(mut s) = shared.lock() {
-            if let Some(tid) = s.tracked_id.clone() {
-                s.dismissed_ids.insert(tid);
-            }
-            if hide_for_tray || focus_main {
-                for item in &items {
-                    if item.status == DownloadStatus::Active {
-                        s.dismissed_ids.insert(item.id.clone());
-                    }
-                }
-            }
-            s.visible = false;
+            s.slots.entry(download_id.to_string()).or_default().visible = false;
+            s.dismissed_ids.insert(download_id.to_string());
         }
         if focus_main {
             crate::tray::restore_native_window(main_hwnd);
@@ -722,7 +703,7 @@ fn render_mini_body(ui: &mut egui::Ui, item: &ManagedDownload, pct: f32, pal: Pa
         ),
         None => format!("{} / Unknown", format_bytes(item.downloaded_bytes)),
     };
-    egui::Grid::new("mini_window_stats_grid")
+    egui::Grid::new(("mini_window_stats_grid", &item.id))
         .num_columns(4)
         .spacing([14.0, 5.0])
         .show(ui, |ui| {
@@ -790,11 +771,11 @@ fn render_mini_body(ui: &mut egui::Ui, item: &ManagedDownload, pct: f32, pal: Pa
             } else {
                 let scroll_h = (seg_card_h - 42.0).max(56.0);
                 egui::ScrollArea::both()
-                    .id_salt("mini_segments_scroll")
+                    .id_salt(("mini_segments_scroll", &item.id))
                     .max_height(scroll_h)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        egui::Grid::new("mini_segment_detail_grid")
+                        egui::Grid::new(("mini_segment_detail_grid", &item.id))
                             .num_columns(4)
                             .striped(true)
                             .spacing([14.0, 4.0])
@@ -920,10 +901,12 @@ fn truncate_middle(s: &str, max_chars: usize) -> String {
 }
 
 #[cfg(windows)]
-fn capture_mini_hwnd(main_hwnd: Option<isize>) -> Option<isize> {
-    struct SearchCtx {
-        main_hwnd: isize,
-        found: isize,
+fn capture_mini_hwnd(exclude_hwnds: &[isize], short_id: &str) -> Option<isize> {
+    struct SearchCtx<'a> {
+        exclude: &'a [isize],
+        short_id: &'a str,
+        exact: isize,
+        fallback: isize,
     }
 
     extern "system" {
@@ -939,17 +922,20 @@ fn capture_mini_hwnd(main_hwnd: Option<isize>) -> Option<isize> {
     extern "system" fn enum_cb(hwnd: isize, lparam: isize) -> i32 {
         // Safety: `lparam` points to stack-allocated `SearchCtx` for the duration of `EnumThreadWindows`.
         unsafe {
-            let ctx = &mut *(lparam as *mut SearchCtx);
-            if hwnd == ctx.main_hwnd {
+            let ctx = &mut *(lparam as *mut SearchCtx<'_>);
+            if ctx.exclude.contains(&hwnd) {
                 return 1;
             }
             let mut buf = [0u16; 256];
             let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
             if len > 0 {
                 let title = String::from_utf16_lossy(&buf[..len as usize]);
-                if title.contains("Arham") {
-                    ctx.found = hwnd;
+                if title.contains(ctx.short_id) {
+                    ctx.exact = hwnd;
                     return 0;
+                }
+                if ctx.fallback == 0 && title.contains("Arham") {
+                    ctx.fallback = hwnd;
                 }
             }
             1
@@ -957,15 +943,23 @@ fn capture_mini_hwnd(main_hwnd: Option<isize>) -> Option<isize> {
     }
 
     let mut ctx = SearchCtx {
-        main_hwnd: main_hwnd.unwrap_or(0),
-        found: 0,
+        exclude: exclude_hwnds,
+        short_id,
+        exact: 0,
+        fallback: 0,
     };
     unsafe {
         EnumThreadWindows(
             GetCurrentThreadId(),
             enum_cb,
-            (&mut ctx as *mut SearchCtx) as isize,
+            (&mut ctx as *mut SearchCtx<'_>) as isize,
         );
     }
-    (ctx.found != 0).then_some(ctx.found)
+    if ctx.exact != 0 {
+        Some(ctx.exact)
+    } else if ctx.fallback != 0 {
+        Some(ctx.fallback)
+    } else {
+        None
+    }
 }

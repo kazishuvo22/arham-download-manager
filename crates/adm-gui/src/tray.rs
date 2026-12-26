@@ -10,7 +10,7 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 
 use crate::icon::{generate_app_icon_rgba, generate_progress_tray_icon_rgba};
 use crate::ui::format::format_speed;
-use crate::ui::mini_window::{mini_viewport_id, MiniSharedState};
+use crate::ui::mini_window::{mini_viewport_id_for, MiniSharedState};
 
 const MAIN_TRAY_ID: &str = "adm-main-tray";
 const MINI_TRAY_ID: &str = "adm-mini-tray";
@@ -20,6 +20,7 @@ const MAIN_PAUSE_ID: &str = "adm_main_pause";
 const MAIN_RESUME_ID: &str = "adm_main_resume";
 const MAIN_QUIT_ID: &str = "adm_main_quit";
 
+const MINI_SHOW_ALL_ID: &str = "adm_mini_show_all";
 const MINI_SHOW_MAIN_ID: &str = "adm_mini_show_main";
 const MINI_PAUSE_ALL_ID: &str = "adm_mini_pause_all";
 const MINI_DL_PREFIX: &str = "adm_mini_dl:";
@@ -28,7 +29,8 @@ const MINI_DL_PREFIX: &str = "adm_mini_dl:";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayAction {
     Show,
-    ShowMini(Option<String>),
+    ShowMini(String),
+    ShowAllMini,
     PauseAll,
     ResumeAll,
     Quit,
@@ -260,6 +262,10 @@ fn sync_mini_tray(
             let _ = handle.menu.append(&item);
         }
         let _ = handle.menu.append(&PredefinedMenuItem::separator());
+        if snap.active_count > 1 {
+            let show_all = MenuItem::with_id(MINI_SHOW_ALL_ID, "Show All", true, None);
+            let _ = handle.menu.append(&show_all);
+        }
         let show_main = MenuItem::with_id(MINI_SHOW_MAIN_ID, "Show Main Window", true, None);
         let pause_all = MenuItem::with_id(MINI_PAUSE_ALL_ID, "Pause All", true, None);
         let _ = handle.menu.append(&show_main);
@@ -299,23 +305,69 @@ fn open_mini_from_tray(
     };
 
     let mini_hwnd = if let Ok(mut s) = mini_shared.lock() {
-        s.open_for(id.clone());
-        s.mini_hwnd
+        s.open_for(&id);
+        s.hwnd_for(&id)
     } else {
         None
     };
 
-    let _ = action_tx.send(TrayAction::ShowMini(Some(id)));
-
     if let Some(h) = mini_hwnd {
-        // Restore the deferred mini window directly without waking a hidden Main Window.
+        // Restore the deferred mini window directly without waking a hidden Main Window
+        // or queuing a stale `ShowMini` action.
         restore_native_window(Some(h));
-        let vp = mini_viewport_id();
+        let vp = mini_viewport_id_for(&id);
         ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Focus);
         ctx.request_repaint_of(vp);
     } else {
+        let _ = action_tx.send(TrayAction::ShowMini(id));
+        restore_native_window(main_hwnd);
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+}
+
+fn open_all_mini_from_tray(
+    ctx: &egui::Context,
+    manager: &DownloadManager,
+    mini_shared: &Arc<Mutex<MiniSharedState>>,
+    main_hwnd: Option<isize>,
+    action_tx: &mpsc::Sender<TrayAction>,
+) {
+    let active_ids: Vec<String> = manager
+        .list_items()
+        .into_iter()
+        .filter(|i| i.status == DownloadStatus::Active)
+        .map(|i| i.id)
+        .collect();
+
+    if active_ids.is_empty() {
+        return;
+    }
+
+    let mut needs_root_create = false;
+    for id in active_ids {
+        let mini_hwnd = if let Ok(mut s) = mini_shared.lock() {
+            s.open_for(&id);
+            s.hwnd_for(&id)
+        } else {
+            None
+        };
+
+        if let Some(h) = mini_hwnd {
+            restore_native_window(Some(h));
+            let vp = mini_viewport_id_for(&id);
+            ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Focus);
+            ctx.request_repaint_of(vp);
+        } else {
+            needs_root_create = true;
+        }
+    }
+
+    if needs_root_create {
+        let _ = action_tx.send(TrayAction::ShowAllMini);
         restore_native_window(main_hwnd);
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
@@ -398,6 +450,14 @@ fn build_main_tray_and_handlers(
                 std::thread::sleep(Duration::from_millis(350));
                 std::process::exit(0);
             });
+        } else if id_str == MINI_SHOW_ALL_ID {
+            open_all_mini_from_tray(
+                &menu_ctx,
+                &menu_manager,
+                &menu_mini_shared,
+                main_hwnd,
+                &menu_tx,
+            );
         } else if let Some(dl_id) = id_str.strip_prefix(MINI_DL_PREFIX) {
             open_mini_from_tray(
                 &menu_ctx,
