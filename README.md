@@ -4,7 +4,7 @@ A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded
 
 ## Design Principles
 
-- **Lightweight:** Pure native release binaries (**5.05 MiB** CLI `adm.exe`, **8.30 MiB** native GUI `adm-gui.exe`, **0.45 MiB** native messaging host `adm-native-host.exe` on Windows x64) with bundled SQLite & `rustls`, zero OpenSSL/WebView2/Electron overhead.
+- **Lightweight:** Pure native release binaries (**5.10 MiB** CLI `adm.exe`, **8.36 MiB** native GUI `adm-gui.exe`, **0.46 MiB** native messaging host `adm-native-host.exe` on Windows x64, with MSVC Control Flow Guard enabled) using bundled SQLite & `rustls`, zero OpenSSL/WebView2/Electron overhead.
 - **Super Fast:** IDM-style dynamic work-stealing HTTP Range segmentation with keep-alive HTTP/1.1 connection reuse, zero-merge positional disk writes (`seek_write` on Windows, `write_at` on macOS/Linux), and concurrent HLS (`.m3u8`) segment downloading.
 - **Crash-Safe Resume:** SQLite (WAL mode) state persistence with `If-Range` (`ETag` / `Last-Modified`) validation to prevent silent file corruption.
 - **Cross-Platform:** Shared Rust core engine targeting Windows, macOS, and Linux.
@@ -81,41 +81,71 @@ adm bench --size-mb 16 -c 8
 adm bench --size-mb 16 -c 8 --per-conn-mbps 10
 ```
 
+## Packaging, Installers & CI/CD (Phase 4)
+
+All platforms share reproducible, lightweight packaging scripts under `packaging/`:
+
+| Platform | Script / Config | Artifacts |
+| :--- | :--- | :--- |
+| **Windows x64** | `packaging/windows/package-windows.ps1`, `arham-download-manager.wxs` | Portable `.zip` (with `install.ps1`/`uninstall.ps1` for `%LOCALAPPDATA%`, user `PATH`, Start Menu shortcut & native host) + WiX v4 per-user `.msi` |
+| **macOS** | `packaging/macos/package-macos.sh`, `Info.plist` | `Arham Download Manager.app` bundle, `.tar.gz`, and `.dmg` (optional `APPLE_SIGNING_IDENTITY` codesign) |
+| **Linux** | `packaging/linux/package-linux.sh`, `arham-download-manager.desktop` | Portable `.tar.gz` (with `install.sh`/`uninstall.sh`), `.deb` (via `dpkg-deb`), and optional `.AppImage` |
+| **Browser Extension** | `packaging/extension/package-extension.py` | Deterministic `extension-chromium.zip` & `extension-firefox.xpi` (`9,110` bytes, identical SHA-256 `48eb7a79...00004`) |
+
+```powershell
+# Package Windows portable bundle & browser extension archives locally
+powershell -ExecutionPolicy Bypass -File packaging/windows/package-windows.ps1
+python packaging/extension/package-extension.py
+```
+
+- **GitHub Actions CI (`.github/workflows/ci.yml`):** Runs `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --release --workspace`, extension syntax/JSON checks, and packaging smoke tests on `windows-latest`, `macos-latest`, and `ubuntu-latest`.
+- **GitHub Actions Release (`.github/workflows/release.yml`):** Triggered by `v*` tags (or manual dispatch). Builds Windows x64, macOS (`arm64` & `x64`), Linux x64, and browser extension archives, supports optional Authenticode (`WINDOWS_CERT_PFX_BASE64`, `WINDOWS_CERT_PASSWORD`) and Apple (`APPLE_SIGNING_IDENTITY`) signing secrets, generates consolidated `SHA256SUMS.txt`, and publishes GitHub Release assets.
+
 ## Release Metrics & Audits (Windows x86_64)
 
-### Binary Footprint & Tests
+### Binary Footprint & Tests (CFG-Hardened Release)
 
-| Artifact | Size | Notes |
-| :--- | ---: | :--- |
-| `target/release/adm-native-host.exe` | `476,672` bytes (**0.45 MiB**) | SHA-256 `bb0e649e...742e4`, pure `std` + `serde` |
-| `target/release/adm.exe` (CLI) | `5,292,032` bytes (**5.05 MiB**) | HTTP/HTTPS/HLS + bundled SQLite + `rustls` |
-| `target/release/adm-gui.exe` (Desktop GUI) | `8,700,928` bytes (**8.30 MiB**) | Pure native `eframe`/`egui` + tray + IPC server |
-| `browser-extension/` (Manifest V3) | `11,596` bytes (**11.3 KiB** text) | Zero dependencies, 0 external HTTP requests |
+| Artifact | Size | SHA-256 | Notes |
+| :--- | ---: | :--- | :--- |
+| `target/release/adm-native-host.exe` | `480,256` bytes (**0.46 MiB**) | `ab8fd895...03d1b` | Pure `std` + `serde`, CFG enabled (+3.5 KiB vs pre-CFG) |
+| `target/release/adm.exe` (CLI) | `5,345,280` bytes (**5.10 MiB**) | `f9d7b250...8d9b4` | HTTP/HTTPS/HLS + bundled SQLite + `rustls`, CFG enabled |
+| `target/release/adm-gui.exe` (Desktop GUI) | `8,770,560` bytes (**8.36 MiB**) | `e69b38d4...12f7c` | Pure native `eframe`/`egui` + tray + IPC server, CFG enabled |
+| `dist/arham-download-manager-0.1.0-windows-x64.zip` | `7,356,718` bytes (**7.02 MiB**) | `d573f122...fbb6b` | Complete suite (GUI, CLI, native host, extension, docs, installers) |
+| `dist/arham-download-manager-0.1.0-extension-chromium.zip` / `.xpi` | `9,110` bytes (**8.9 KiB**) | `48eb7a79...00004` | Deterministic Manifest V3 archive, 0 external requests |
 
-- **Test suite (`cargo test --workspace`):** **39/39** passing with 0 warnings (`24` core unit, `8` HTTP stress, `2` queue, `1` IPC, `1` HLS, `1` GUI unit, `2` native-host protocol).
+- **Quality gates:** `cargo fmt --all -- --check` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean (0 warnings), `cargo test --workspace` **39/39** passing (`24` core unit, `8` HTTP stress, `2` queue, `1` IPC, `1` HLS, `1` GUI unit, `2` native-host protocol).
+- **Binary hardening config (`.cargo/config.toml`):** `-C control-flow-guard` on Windows MSVC (`x86_64`/`aarch64`), `-Wl,-z,relro,-z,now` (Full RELRO) on Linux GNU (`x86_64`/`aarch64`). Unix IPC endpoint file (`ipc_endpoint.json`) is restricted to mode `0600`.
 
-### Benchmark (`adm bench --size-mb 16 -c 8`)
+### Benchmark (`adm bench --size-mb 16 -c 8`, CFG-Hardened)
 
 | Mode | 1 Thread | 8 Threads | Speedup | Integrity |
 | :--- | ---: | ---: | ---: | :--- |
-| Uncapped localhost loopback | 142.19 MB/s (0.113s, 1 seg) | 155.41 MB/s (0.103s, 9 seg) | 1.09× | SHA-256 verified |
-| 10.0 MB/s per-connection cap | 7.95 MB/s (2.012s, 1 seg) | **50.75 MB/s** (0.315s, 8 seg) | **6.38×** | SHA-256 verified |
+| Uncapped localhost loopback | 117.68 MB/s (0.136s, 1 seg) | **195.86 MB/s** (0.082s, 10 seg) | **1.66×** | SHA-256 verified |
+| 10.0 MB/s per-connection cap | 7.98 MB/s (2.006s, 1 seg) | **53.08 MB/s** (0.301s, 8 seg) | **6.65×** | SHA-256 verified |
 
-### REA Security & Hygiene Audits
+### REA Security, Hardening & Release Exposure Audits
 
-- **`adm-native-host.exe`** (`inspect_binary_hardening` `ev_3c509732f6c929fef80befc258568e6dfd8b3805da0cea69435cb3dc51ffa673`, `inspect_pe_imports` `ev_b4a8af61a2039a33feea3ee2712b9b076b1ccb14082d949975b3abce59bc2b4e`):
-  - **Hardening:** `dynamic_base` (ASLR), `high_entropy_va`, `nx_compat` (DEP/NX), and `cfg_instrumented` enabled (`guard_cf` bit `0x4000` clear; unsigned local build).
-  - **Imports:** Only `12` standard Windows system/CRT DLLs, `129` functions, `0` delay-load imports, `0` parser issues.
-- **`browser-extension/`** (`analyze_javascript_application` `ev_cbfb3dbcbd86d2bb29f3237466672baab33f3389f9bc4214e3353839a21d696e`):
-  - `4` relevant files, `2` parsed JS sources, `0` parse failures, `0` invalid UTF-8 files, `0` direct external request relations, `0` child-process relations.
-- **`adm-gui.exe`** (Phase 2 audit: `ev_fe4e2144908c3fb252974d916cc1d527c1121b5446ae59d0f0da21338f734aed`, `ev_e70c5fe88b103f32e74ff0a2faccd92e5d8308fd7f6bbedacf5d4f14fc45f82b`):
-  - ASLR, `high_entropy_va`, DEP/NX, and `cfg_instrumented` enabled; `26` standard Win32/OpenGL/CRT DLLs, zero Electron/WebView2/OpenSSL DLLs.
-- **`adm.exe`** (Phase 1 audit: `ev_a00695019691a60b7b9d31cfb638ef76350ea772dea8a0078c032c98eeab14a3`, `ev_8c286af9f78dee37a5ea4769c1b39dc3404e2ac0adcb983858e1f36f5fb4020f`):
-  - ASLR, `high_entropy_va`, DEP/NX, and `cfg_instrumented` enabled; `17` standard Windows system/CRT DLLs.
+- **Phase 4 CFG-Hardened `inspect_binary_hardening` (all 3 Windows executables):**
+  - `adm-native-host.exe` (`ev_f6c1829672b3fc4eceb2e61110f165028db135dff3f76ed97ea492736053de59`), `adm.exe` (`ev_794b7db0792ad00febee0aa3bf8f1cc583977f0188441b7bfb7c3c3de6ee50b9`), `adm-gui.exe` (`ev_7d7e8362c1dda6483007cc7e1f4ce857ba5eaff671597e0fad3cceeb58871b1a`):
+  - **Observed enabled:** `dynamic_base` (ASLR), `high_entropy_va`, `nx_compat` (DEP/NX), **`guard_cf`** (`DllCharacteristics` bit `0x4000`, upgraded from disabled in Phases 1–3), and `cfg_instrumented`.
+  - **Observed disabled:** `authenticode_present` (unsigned local build; optional CI signing supported in `release.yml`).
+- **Phase 4 `audit_release_exposure` on `dist/arham-download-manager-0.1.0-windows-x64`** (`ev_77cdcd6a9d277ba774bc0ecbd4a52cf72061253afdc78a30d0b2fe2ce9021b1e`):
+  - `0` high, `0` medium, `1` low (`native.pdb_path`: MSVC CodeView PDB filenames `adm_gui.pdb`, `adm_native_host.pdb`, `adm.pdb` referenced in PE debug directory).
+  - `native.debug_companions`: `not_observed` (`0` `.pdb`/`.map`/`.dSYM`/`.debug` files shipped).
+  - `text.credential_markers`: `not_observed` (`9` text files scanned, `0` hits).
+  - `packaging.extractable_payload`: `not_observed`.
+  - `unknown`/`not_assessed` checks retained transparently (`javascript.source_maps`, `go.build_paths`, `rust.dependency_metadata`, `native.hardening` — verified separately above, `android.manifest`).
+- **Phase 4 `inspect_artifact` on `dist/arham-download-manager-0.1.0-windows-x64.zip`** (`ev_09d4e9eac08cd6d2f46b0b89c9677584f47682339412ad9cb61ec201628a7a73`, parent `ev_805341308dda911e5d507e75cf67ee9ba2216644efa9b15da640743b163cb311`):
+  - `16` nodes, `16` occurrences, `0` integrity contradictions, `0` symlinks, complete central-directory coverage.
+- **Earlier Audits (Imports & JS Extension):**
+  - `adm-native-host.exe` imports (`ev_b4a8af61a2039a33feea3ee2712b9b076b1ccb14082d949975b3abce59bc2b4e`): `12` standard Windows/CRT DLLs, `129` imports, `0` delay-load imports.
+  - `browser-extension/` (`ev_cbfb3dbcbd86d2bb29f3237466672baab33f3389f9bc4214e3353839a21d696e`): `4` relevant files, `2` parsed JS sources, `0` parse failures, `0` direct external request relations, `0` child-process relations.
+  - `adm-gui.exe` imports (`ev_e70c5fe88b103f32e74ff0a2faccd92e5d8308fd7f6bbedacf5d4f14fc45f82b`): `26` standard Win32/OpenGL/CRT DLLs, zero Electron/WebView2/OpenSSL DLLs.
+  - `adm.exe` imports (`ev_8c286af9f78dee37a5ea4769c1b39dc3404e2ac0adcb983858e1f36f5fb4020f`): `17` standard Windows system/CRT DLLs.
 
 ## Roadmap
 
 - **Phase 1 (Complete):** Core engine (`adm-core`), CLI (`adm`), HTTP stress-test suite, benchmarks, and REA binary audit.
 - **Phase 2 (Complete):** Pure-native desktop GUI (`adm-gui`, `eframe`/`egui`), multi-download queue & categories, IDM-style live segment visualizer, throughput graph, system tray, clipboard watcher, local demo server, and REA binary audit.
 - **Phase 3 (Complete):** Authenticated local IPC bridge, multi-threaded HLS (`.m3u8`) downloader, ultra-lean Native Messaging host (`adm-native-host`), Manifest V3 browser extension (Chrome/Edge/Brave/Firefox), and REA audits.
-- **Phase 4:** Cross-platform installers (`.msi`, `.dmg`, `.AppImage`/`.deb`), code signing, and release hardening.
+- **Phase 4 (Complete):** Formatting/clippy gates, Unix IPC `0600` permissions, MSVC Control Flow Guard & Linux Full RELRO hardening, cross-platform packaging (`.zip`/WiX `.msi`, `.app`/`.dmg`/`.tar.gz`, `.deb`/`.tar.gz`/`.AppImage`, deterministic `.zip`/`.xpi`), GitHub Actions CI & release workflows with optional signing, and final REA release exposure audit.
