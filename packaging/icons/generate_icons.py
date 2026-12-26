@@ -20,26 +20,28 @@ import struct
 import zlib
 from pathlib import Path
 
-# Geometric "A" with negative-space downward download arrow (normalized [0, 1] coords).
-# Six strictly convex polygons with 0.001 internal overlap on y=0.570 / y=0.735 to prevent seams.
+# Exact measured "A" with negative-space downward download arrow (normalized [0, 1] coords).
+# Seven strictly convex polygons with 0.001 internal overlap on cutlines to prevent seams.
 GLYPH_POLYGONS: tuple[tuple[tuple[float, float], ...], ...] = (
     # Left-Top (triangle)
-    ((0.364, 0.317), (0.445, 0.570), (0.255, 0.570)),
+    ((0.353, 0.314), (0.445, 0.506), (0.260, 0.506)),
+    # Left-Bevel (parallelogram)
+    ((0.2605, 0.505), (0.4445, 0.505), (0.419, 0.559), (0.234, 0.559)),
     # Left-Mid (trapezoid)
-    ((0.2554, 0.569), (0.350, 0.569), (0.471, 0.735), (0.183, 0.735)),
+    ((0.2345, 0.558), (0.333, 0.558), (0.466, 0.736), (0.149, 0.736)),
     # Left-Foot (parallelogram)
-    ((0.1834, 0.734), (0.345, 0.734), (0.317, 0.800), (0.155, 0.800)),
-    # Right-Top (trapezoid)
-    ((0.437, 0.200), (0.585, 0.200), (0.745, 0.570), (0.555, 0.570)),
+    ((0.1495, 0.735), (0.334, 0.735), (0.306, 0.795), (0.120, 0.795)),
+    # Right-Top (parallelogram)
+    ((0.405, 0.205), (0.595, 0.205), (0.766, 0.559), (0.576, 0.559)),
     # Right-Mid (trapezoid)
-    ((0.650, 0.569), (0.7446, 0.569), (0.817, 0.735), (0.529, 0.735)),
+    ((0.667, 0.558), (0.7655, 0.558), (0.851, 0.736), (0.534, 0.736)),
     # Right-Foot (parallelogram)
-    ((0.655, 0.734), (0.8166, 0.734), (0.845, 0.800), (0.683, 0.800)),
+    ((0.666, 0.735), (0.8505, 0.735), (0.880, 0.795), (0.694, 0.795)),
 )
 
 # Unified 2-path SVG in 0..100 viewBox space (scaled x100).
-SVG_PATH_LEFT = "M 36.4 31.7 L 44.5 57 H 35 L 47.1 73.5 H 34.5 L 31.7 80 H 15.5 Z"
-SVG_PATH_RIGHT = "M 43.7 20 H 58.5 L 84.5 80 H 68.3 L 65.5 73.5 H 52.9 L 65 57 H 55.5 Z"
+SVG_PATH_LEFT = "M 35.3 31.4 L 44.5 50.6 L 41.9 55.9 H 33.3 L 46.6 73.6 H 33.4 L 30.6 79.5 H 12 Z"
+SVG_PATH_RIGHT = "M 40.5 20.5 H 59.5 L 88 79.5 H 69.4 L 66.6 73.6 H 53.4 L 66.7 55.9 H 57.6 Z"
 
 
 def clamp_byte(v: float) -> int:
@@ -81,10 +83,10 @@ def rounded_box_sdf(nx: float, ny: float) -> float:
 
 
 def render_icon_rgba(size: int) -> bytes:
-    """Renders the obsidian squircle badge + white A-chevron mark with 4x4 supersampling."""
+    """Renders the crisp off-white squircle badge + jet-black A-arrow mark with 4x4 supersampling."""
     samples = 4
     inv_samples = 1.0 / (samples * samples)
-    border_w = max(1.0 / size, 0.008)
+    border_w = max(1.0 / size, 0.010)
     out = bytearray(size * size * 4)
 
     for y in range(size):
@@ -97,10 +99,10 @@ def render_icon_rgba(size: int) -> bytes:
             for sy in range(samples):
                 ny = (y + (sy + 0.5) / samples) / size
                 t = max(0.0, min(1.0, (ny - 0.04) / 0.92))
-                # Deep obsidian vertical gradient: #181C24 -> #0B0D12
-                bg_r = 24.0 + (11.0 - 24.0) * t
-                bg_g = 28.0 + (13.0 - 28.0) * t
-                bg_b = 36.0 + (18.0 - 36.0) * t
+                # Light off-white vertical gradient: #F8FAFC -> #E9EEF4
+                bg_r = 248.0 + (233.0 - 248.0) * t
+                bg_g = 250.0 + (238.0 - 250.0) * t
+                bg_b = 252.0 + (244.0 - 252.0) * t
 
                 for sx in range(samples):
                     nx = (x + (sx + 0.5) / samples) / size
@@ -109,13 +111,11 @@ def render_icon_rgba(size: int) -> bytes:
                         continue
 
                     if in_glyph(nx, ny):
-                        sr, sg, sb = 255.0, 255.0, 255.0
+                        # Jet-black mark: #0B0D12
+                        sr, sg, sb = 11.0, 13.0, 18.0
                     elif dist >= -border_w:
-                        # Subtle inner border highlight: rgba(255, 255, 255, 0.14)
-                        a = 0.14
-                        sr = bg_r * (1.0 - a) + 255.0 * a
-                        sg = bg_g * (1.0 - a) + 255.0 * a
-                        sb = bg_b * (1.0 - a) + 255.0 * a
+                        # Subtle border: #CBD5E1
+                        sr, sg, sb = 203.0, 213.0, 225.0
                     else:
                         sr, sg, sb = bg_r, bg_g, bg_b
 
@@ -176,13 +176,13 @@ def icon_svg() -> str:
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="256" height="256" role="img" aria-label="Arham Download Manager">
   <defs>
     <linearGradient id="adm-bg" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#181C24"/>
-      <stop offset="100%" stop-color="#0B0D12"/>
+      <stop offset="0%" stop-color="#F8FAFC"/>
+      <stop offset="100%" stop-color="#E9EEF4"/>
     </linearGradient>
   </defs>
-  <rect x="4" y="4" width="92" height="92" rx="20" ry="20" fill="url(#adm-bg)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
-  <path d="{SVG_PATH_LEFT}" fill="#FFFFFF"/>
-  <path d="{SVG_PATH_RIGHT}" fill="#FFFFFF"/>
+  <rect x="4" y="4" width="92" height="92" rx="20" ry="20" fill="url(#adm-bg)" stroke="#CBD5E1" stroke-width="1.5"/>
+  <path d="{SVG_PATH_LEFT}" fill="#0B0D12"/>
+  <path d="{SVG_PATH_RIGHT}" fill="#0B0D12"/>
 </svg>
 """
 
