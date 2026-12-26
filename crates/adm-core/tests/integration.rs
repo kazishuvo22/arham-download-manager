@@ -402,8 +402,14 @@ async fn test_pause_and_resume_integrity() {
 
     let control = ControlHandle::new(0);
     let ctrl_pause = control.clone();
+    let state_watch = Arc::clone(&srv.state);
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(160)).await;
+        for _ in 0..500 {
+            if state_watch.bytes_sent.load(Ordering::Relaxed) >= 64 * 1024 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         ctrl_pause.pause();
     });
 
@@ -459,8 +465,14 @@ async fn test_etag_change_detected_on_resume() {
 
     let control = ControlHandle::new(0);
     let ctrl_pause = control.clone();
+    let state_watch = Arc::clone(&srv.state);
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(160)).await;
+        for _ in 0..500 {
+            if state_watch.bytes_sent.load(Ordering::Relaxed) >= 64 * 1024 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         ctrl_pause.pause();
     });
 

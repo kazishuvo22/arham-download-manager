@@ -201,7 +201,12 @@ async fn queue_manager_pause_and_resume() {
         .enqueue(format!("{addr}/slow.bin"), dir.clone(), None)
         .unwrap();
 
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    for _ in 0..500 {
+        if mgr.get_item(&id).is_some_and(|i| i.downloaded_bytes > 0) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     mgr.pause(&id);
 
     let mut paused = false;
