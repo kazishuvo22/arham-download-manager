@@ -8,9 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.4.0] - 2026-12-26
 
 ### Added
-- **Mini download progress popup window (`adm-gui`):** Opens an independent native progress popup while downloading (configurable via **Settings → General → Show mini download progress popup while downloading**) showing live percentage in the title bar, category icon, filename, status pill, multi-download switcher (`< 1/N >`), live speed/ETA, accent progress bar, proportional multi-segment bar, compact stats grid, **Pause / Resume**, **Cancel / Restart**, **Minimize to Tray**, and **Main Window** controls.
-- **Double-click & context menu quick access:** Double-clicking an unfinished download's filename in the main dashboard (or choosing **Show Progress Window** from its context menu) opens the mini progress popup directly; double-clicking a completed download opens the downloaded file.
-- **Live system tray percentage & background updates:** Renders a dynamic 64×64 badge tray icon showing aggregate progress (`0–100%`) with an accent progress bar, updates the tray tooltip and top status menu row with live percentage/speed/ETA, adds a **Show Download Progress** tray menu item, and runs the Windows system tray on a dedicated Win32 message-pump thread (`adm-tray`) so tray progress updates, clicks, and completion popups remain responsive even while all windows are hidden in the tray.
+- **Independent mini download progress window per download (`adm-gui`):** Opens each active/unfinished download in its own independent native borderless progress window (`show_viewport_deferred`, toggleable via **Settings → General → Show mini download progress popup while downloading**) with a custom draggable title bar (**Minimize to Tray** beside minimize and close), pinned bottom footer (**Pause / Cancel** or **Resume / Restart** and **Main Window**), live percentage/speed/ETA, accent progress bar, proportional multi-segment bar, compact stats grid, and a live scrollable **`SEGMENTS (N)`** table (`#`, `Range`, `Done`, `State`). Multiple simultaneous downloads open as separate staggered windows side-by-side.
+- **Separate live download progress system tray icon:** Keeps the standard **Main tray icon** (`Arham Download Manager`) separate from a dedicated **Download Progress tray icon** that appears automatically only while at least 1 download is actively transferring and hides when idle, paused, or completed. Renders a dynamic 64×64 progress badge (`0–100%`) and live tooltip; left-clicking opens the active mini window directly when 1 download is running, or opens a live per-download progress list (`pct% — filename`) with **Show All**, **Show Main Window**, and **Pause All** when multiple downloads are active. Runs the Windows tray on a dedicated Win32 message-pump thread (`adm-tray`).
+- **Double-click & context menu quick access:** Double-clicking an unfinished download's filename in the main dashboard (or choosing **Show Progress Window** from its context menu) opens only that download's mini progress window; double-clicking a completed download opens the file.
+
+### Changed
+- Renamed the toolbar and sidebar clipboard watcher controls to **`Clipboard: ON/OFF`** and **`Clipboard monitor: ON/OFF`** with descriptive tooltips and Settings helper text explaining automatic detection of copied direct download links.
+
+### Fixed
+- Kept the Main Window hidden in the system tray when clicking the progress tray icon or selecting downloads/**Show All** from its menu, waking the hidden UI loop silently without flashing or breaking the Main Window `[X]` close button.
+- Kept only visible mini viewports alive, kicked newly created deferred mini viewports until painted, and matched `App::clear_color` to the active theme surface so opening one or multiple downloads never shows blank black windows.
+- Replaced hardcoded right-cluster widths in the dashboard search bar and inspector throughput header with dynamically measured widths to eliminate spurious horizontal scrollbars.
 
 ## [0.3.1] - 2026-12-26
 

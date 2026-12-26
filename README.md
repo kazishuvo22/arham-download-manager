@@ -57,7 +57,8 @@ A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded
   - **Accent Color:** 6 curated swatches (Cyan, Cobalt, Indigo, Emerald, Amber, Rose) + custom RGB color picker
   - **Font Size:** `11.0–20.0 px` slider + quick presets (`Small`, `Normal`, `Large`)
   - **Button Padding:** Horizontal (`6–26 px`) & Vertical (`3–16 px`) sliders + quick presets (`Compact`, `Comfortable`, `Spacious`)
-- Reliable system tray (`Show Window`, `Pause All`, `Resume All`, `Quit`) powered by immediate OS-callback handlers that execute cleanly even when the main window is hidden.
+- Independent per-download mini progress windows (`show_viewport_deferred`) with a custom draggable title bar (**Minimize to Tray** beside minimize and close), pinned **Pause / Resume / Cancel / Restart** and **Main Window** footer, proportional segment bar, and a live scrollable **`SEGMENTS (N)`** table.
+- Dual system tray integration: a persistent **Main tray icon** (`Show Main Window`, `Pause All`, `Resume All`, `Quit`) plus a separate live-percentage **Download Progress tray icon** that appears only while downloading with per-download quick access and **Show All**.
 - Opt-in clipboard URL watcher and a **Start Download** confirmation popup (**Start Download**, **Download Later**, or **Cancel**) whenever a link is attached from a browser extension, clipboard, or command line.
 - Built-in automatic updater that checks GitHub Releases on startup (or via **Settings → About → Check for Updates**), displays a **New Version Available** notice popup, downloads and SHA-256-verifies the release asset, and installs/relaunches automatically.
 

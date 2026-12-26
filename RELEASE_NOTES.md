@@ -4,16 +4,21 @@ A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded
 
 ## What's New in v0.4.0
 
-- **Mini Download Progress Popup Window**
-  - Opens an independent native progress popup while downloading (toggleable via **Settings → General → Show mini download progress popup while downloading**).
-  - Displays live percentage in the title bar, category icon, filename, status pill, multi-download switcher (`< 1/N >`), live speed and ETA, accent progress bar, proportional multi-segment bar, compact stats grid, **Pause / Resume**, **Cancel / Restart**, **Minimize to Tray**, and **Main Window** controls.
+- **Independent Mini Download Progress Window per Download**
+  - Opens each active or unfinished download in its own independent native borderless progress window (`show_viewport_deferred`, toggleable via **Settings → General → Show mini download progress popup while downloading**).
+  - Features a custom draggable title bar (**Minimize to Tray** right beside minimize and close), pinned bottom footer (**Pause / Cancel** or **Resume / Restart** and **Main Window**), live percentage/speed/ETA, accent progress bar, proportional multi-segment bar, compact stats grid, and a live scrollable **`SEGMENTS (N)`** table (`#`, `Range`, `Done`, `State`).
+  - Multiple simultaneous downloads open as separate staggered windows side-by-side without overriding each other.
+- **Separate Live Download Progress System Tray Icon**
+  - Keeps the standard **Main tray icon** (`Arham Download Manager`) separate from a dedicated **Download Progress tray icon** that appears only while at least 1 download is actively downloading and disappears when idle, paused, or completed.
+  - Renders a dynamic 64×64 badge tray icon showing aggregate progress (`0–100%`) with live tooltip; left-clicking opens the active mini window directly when 1 download is active, or shows a live list of active downloads (`pct% — filename`) with **Show All**, **Show Main Window**, and **Pause All** when multiple downloads are active.
+  - Runs the Windows system tray on a dedicated Win32 message-pump thread (`adm-tray`) so tray updates, clicks, and completion popups stay responsive while windows are hidden.
 - **Double-Click & Context Menu Quick Access**
-  - Double-clicking an unfinished download's filename in the main dashboard (or choosing **Show Progress Window** from its context menu) opens the mini progress popup directly.
+  - Double-clicking an unfinished download's filename in the main dashboard (or choosing **Show Progress Window** from its context menu) opens only that download's mini progress window.
   - Double-clicking a completed download opens the downloaded file.
-- **Live System Tray Percentage & Background Updates**
-  - Renders a dynamic 64×64 badge tray icon showing aggregate progress (`0–100%`) with an accent progress bar.
-  - Updates the tray tooltip and top status menu row with live percentage, speed, and ETA, and adds a **Show Download Progress** tray menu item.
-  - Runs the Windows system tray on a dedicated Win32 message-pump thread (`adm-tray`) so tray progress updates, clicks, and completion popups remain responsive even while all windows are hidden in the tray.
+- **Improved Clarity & Fixes**
+  - Renamed the clipboard watcher control to **`Clipboard: ON/OFF`** / **`Clipboard monitor: ON/OFF`** with descriptive tooltips and Settings helper text explaining automatic detection of copied direct download links.
+  - Clicking the progress tray icon or selecting downloads/**Show All** keeps the Main Window hidden in the tray and keeps the Main Window `[X]` close button working reliably.
+  - Fixed blank black mini progress windows when opening downloads and eliminated spurious horizontal scrollbars in the dashboard search bar and inspector throughput header.
 
 ## Downloads
 
@@ -30,7 +35,7 @@ A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded
 ## Verification
 
 - Verify downloaded artifacts against `SHA256SUMS.txt` attached to this release.
-- Automated verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), **64/64** Rust workspace tests passing, and **7/7** Edge publisher tests passing.
+- Automated verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), **65/65** Rust workspace tests passing, and **7/7** Edge publisher tests passing.
 
 ## License & Author
 
