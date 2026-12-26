@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Arham Download Manager</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="" width="22" height="22" />
+        <span>Arham DM</span>
+      </div>
+      <span id="statusBadge" class="badge offline">Checking...</span>
+    </header>
+
+    <section class="panel">
+      <label class="row">
+        <span>Intercept downloads</span>
+        <input id="enabledToggle" type="checkbox" checked />
+      </label>
+      <label class="row">
+        <span>Minimum file size</span>
+        <select id="minSizeSelect">
+          <option value="0">All sizes</option>
+          <option value="1048576">1 MiB</option>
+          <option value="5242880">5 MiB</option>
+          <option value="10485760">10 MiB</option>
+        </select>
+      </label>
+    </section>
+
+    <section class="panel">
+      <div class="section-title">Quick Download</div>
+      <div class="input-row">
+        <input id="manualUrl" type="url" placeholder="https://example.com/file.zip" />
+        <button id="manualBtn">Add</button>
+      </div>
+      <div id="feedback" class="feedback"></div>
+    </section>
+
+    <section class="panel">
+      <div class="section-title">Detected Media Streams</div>
+      <ul id="mediaList" class="media-list">
+        <li class="empty">No streams detected on this tab.</li>
+      </ul>
+    </section>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
