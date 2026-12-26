@@ -949,7 +949,6 @@ pub struct IncomingDownloadPrompt {
     pub dest_dir: String,
     pub connections: usize,
     pub speed_limit: String,
-    pub sha256: String,
     pub source_label: String,
     pub base_config: DownloadConfig,
     pub error: Option<String>,
@@ -1127,17 +1126,6 @@ pub fn show_incoming_download(
                         );
                     });
 
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.label("Expected SHA-256 (optional):");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut item.sha256)
-                                .desired_width(260.0)
-                                .margin(input_margin())
-                                .hint_text("64-char hex digest"),
-                        );
-                    });
-
                     if let Some(ref err) = item.error {
                         ui.add_space(4.0);
                         ui.label(RichText::new(err).small().color(pal.failed_seg));
@@ -1160,11 +1148,9 @@ pub fn show_incoming_download(
                     } else {
                         match parse_rate(&item.speed_limit) {
                             Ok(bps) => {
-                                let sha = item.sha256.trim();
                                 let mut cfg = item.base_config.clone();
                                 cfg.max_connections = item.connections;
                                 cfg.speed_limit_bps = bps;
-                                cfg.expected_sha256 = (!sha.is_empty()).then(|| sha.to_string());
                                 let output_dir = PathBuf::from(item.dest_dir.trim());
                                 action = Some(if start_clicked {
                                     IncomingDownloadAction::StartNow {

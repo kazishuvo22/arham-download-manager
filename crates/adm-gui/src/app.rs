@@ -326,7 +326,6 @@ impl AdmApp {
             } else {
                 format!("{}", incoming.config.speed_limit_bps)
             },
-            sha256: incoming.config.expected_sha256.clone().unwrap_or_default(),
             source_label: source_label.into(),
             base_config: incoming.config,
             error: None,
