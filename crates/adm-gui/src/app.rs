@@ -67,13 +67,18 @@ impl AdmApp {
         let default_conns = manager.default_connections();
         let max_concurrent = manager.max_concurrent();
         let global_limit = manager.global_speed_limit();
-        let tray = TrayController::try_new();
+        let ipc_endpoint_path = default_ipc_endpoint_path();
+        let tray = TrayController::try_new(
+            cc.egui_ctx.clone(),
+            manager.clone(),
+            ipc_endpoint_path.clone(),
+        );
         let minimize_to_tray = tray.is_some();
         let (ipc_notify_tx, ipc_notify_rx) = tokio_mpsc::unbounded_channel();
         let ipc_server = IpcServer::start(
             manager.clone(),
             default_download_dir.clone(),
-            default_ipc_endpoint_path(),
+            ipc_endpoint_path,
             rt.handle(),
             Some(ipc_notify_tx),
         )
@@ -118,26 +123,45 @@ impl AdmApp {
     }
 
     fn handle_tray_and_close(&mut self, ctx: &egui::Context) {
+        if self.tray.as_ref().is_some_and(|t| t.quit_requested()) {
+            self.quitting = true;
+            self.tray = None;
+            self.ipc_server = None;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
+        let mut pending = Vec::new();
         if let Some(ref tray) = self.tray {
-            if let Some(action) = tray.poll() {
-                match action {
-                    TrayAction::Show => {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    }
-                    TrayAction::PauseAll => self.manager.pause_all(),
-                    TrayAction::ResumeAll => self.manager.resume_all(),
-                    TrayAction::Quit => {
-                        self.quitting = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
+            while let Some(action) = tray.poll() {
+                pending.push(action);
+            }
+        }
+
+        for action in pending {
+            match action {
+                TrayAction::Show => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayAction::PauseAll => self.manager.pause_all(),
+                TrayAction::ResumeAll => self.manager.resume_all(),
+                TrayAction::Quit => {
+                    self.quitting = true;
+                    self.tray = None;
+                    self.ipc_server = None;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
                 }
             }
         }
 
+        let quit_requested = self.tray.as_ref().is_some_and(|t| t.quit_requested());
         if self.minimize_to_tray
             && self.tray.is_some()
             && !self.quitting
+            && !quit_requested
             && ctx.input(|i| i.viewport().close_requested())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -414,6 +438,12 @@ impl eframe::App for AdmApp {
             Duration::from_millis(250)
         };
         ctx.request_repaint_after(interval);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.manager.pause_all();
+        self.tray = None;
+        self.ipc_server = None;
     }
 }
 
