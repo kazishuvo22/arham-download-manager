@@ -325,7 +325,8 @@ fn register_uninstall_entry(
     let entries: &[(&str, &str, &str)] = &[
         ("DisplayName", "REG_SZ", "Arham Download Manager"),
         ("DisplayVersion", "REG_SZ", env!("CARGO_PKG_VERSION")),
-        ("Publisher", "REG_SZ", "Arham Download Manager Contributors"),
+        ("Publisher", "REG_SZ", "Kamruzzman Shuvo"),
+        ("URLInfoAbout", "REG_SZ", "https://github.com/kazishuvo22"),
         ("InstallLocation", "REG_SZ", &install_dir.to_string_lossy()),
         ("DisplayIcon", "REG_SZ", &icon_val),
         ("UninstallString", "REG_SZ", &uninst_cmd),

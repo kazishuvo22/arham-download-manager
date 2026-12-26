@@ -19,7 +19,7 @@ use crate::ui::dashboard::{self, RowAction};
 use crate::ui::dialogs::{self, AddUrlAction, AddUrlDialog, BatchDialog};
 use crate::ui::format::open_containing_folder;
 use crate::ui::inspector::{self, InspectorAction};
-use crate::ui::settings::{self, SettingsAction, SettingsDialog};
+use crate::ui::settings::{self, SettingsAction, SettingsDialog, SettingsTab};
 use crate::ui::{sidebar, toolbar};
 
 /// High-level download status filter shown in the left sidebar.
@@ -293,6 +293,19 @@ impl eframe::App for AdmApp {
             self.settings_dialog.minimize_to_tray = self.minimize_to_tray;
             self.settings_dialog.appearance = self.appearance.clone();
             self.settings_dialog.original_appearance = self.appearance.clone();
+            self.settings_dialog.tab = SettingsTab::General;
+            self.settings_dialog.open = true;
+        }
+        if tb.open_about {
+            self.settings_dialog.download_dir =
+                self.default_download_dir.to_string_lossy().into_owned();
+            self.settings_dialog.default_connections = self.manager.default_connections();
+            self.settings_dialog.max_concurrent = self.manager.max_concurrent();
+            self.settings_dialog.clipboard_watch = self.clipboard.enabled;
+            self.settings_dialog.minimize_to_tray = self.minimize_to_tray;
+            self.settings_dialog.appearance = self.appearance.clone();
+            self.settings_dialog.original_appearance = self.appearance.clone();
+            self.settings_dialog.tab = SettingsTab::About;
             self.settings_dialog.open = true;
         }
         if tb.toggle_clipboard {
@@ -486,6 +499,9 @@ impl eframe::App for AdmApp {
                 }
                 SettingsAction::InstallNativeHost(ext_id) => {
                     self.settings_dialog.native_host_status = Some(install_native_host_bin(ext_id));
+                }
+                SettingsAction::CopyUrl(url) => {
+                    self.copy_to_clipboard(&url);
                 }
             }
         }

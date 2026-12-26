@@ -32,6 +32,7 @@ pub enum IconKind {
     Video,
     File,
     FilterAll,
+    Info,
 }
 
 impl IconKind {
@@ -240,6 +241,11 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
                     color,
                 );
             }
+        }
+        IconKind::Info => {
+            painter.circle_stroke(c, s * 0.34, st);
+            painter.circle_filled(p(0.0, -0.16), (s * 0.06).max(1.2), color);
+            painter.line_segment([p(0.0, -0.02), p(0.0, 0.20)], st);
         }
     }
 }

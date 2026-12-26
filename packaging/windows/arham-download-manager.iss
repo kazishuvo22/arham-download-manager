@@ -3,7 +3,8 @@
 
 #define MyAppName "Arham Download Manager"
 #define MyAppVersion "0.1.0"
-#define MyAppPublisher "Arham Download Manager Contributors"
+#define MyAppPublisher "Kamruzzman Shuvo"
+#define MyAppURL "https://github.com/kazishuvo22"
 #define MyAppExeName "adm-gui.exe"
 
 [Setup]
@@ -11,6 +12,8 @@ AppId={{9F4E2A1D-7B63-4C88-A5D2-6E1C4B8F9012}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}
 DefaultDirName={localappdata}\ArhamDownloadManager
 DefaultGroupName={#MyAppName}
 PrivilegesRequired=lowest

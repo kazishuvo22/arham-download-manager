@@ -1,7 +1,7 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package
     Name="Arham Download Manager"
-    Manufacturer="Arham Download Manager Contributors"
+    Manufacturer="Kamruzzman Shuvo"
     Version="$(var.ProductVersion)"
     UpgradeCode="9f4e2a1d-7b63-4c88-a5d2-6e1c4b8f9012"
     Scope="perUser"

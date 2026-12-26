@@ -302,6 +302,18 @@ impl eframe::App for SetupApp {
                                 "Register browser extension native messaging host",
                             );
                         });
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Developed by Kamruzzman Shuvo  •")
+                                .small()
+                                .color(muted),
+                        );
+                        ui.hyperlink_to(
+                            "https://github.com/kazishuvo22",
+                            "https://github.com/kazishuvo22",
+                        );
+                    });
                 }
                 WizardPage::UninstallConfirm => {
                     ui.add_space(12.0);
@@ -354,6 +366,18 @@ impl eframe::App for SetupApp {
                         ui.add_space(16.0);
                         ui.checkbox(&mut self.launch_after, "Launch Arham Download Manager now");
                     }
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Developed by Kamruzzman Shuvo  •")
+                                .small()
+                                .color(muted),
+                        );
+                        ui.hyperlink_to(
+                            "https://github.com/kazishuvo22",
+                            "https://github.com/kazishuvo22",
+                        );
+                    });
                 }
                 WizardPage::Failed => {
                     ui.add_space(28.0);

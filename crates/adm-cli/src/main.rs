@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 #[command(
     name = "adm",
     version = adm_core::VERSION,
+    author = "Kamruzzman Shuvo (https://github.com/kazishuvo22)",
     about = "Arham Download Manager — lightweight cross-platform multi-threaded downloader"
 )]
 struct Cli {
@@ -25,7 +26,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Download a file using IDM-style dynamic multi-threaded segmentation.
+    /// Download a file using dynamic multi-threaded segmentation.
     Download {
         /// HTTP or HTTPS URL to download.
         url: String,

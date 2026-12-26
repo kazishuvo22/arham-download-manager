@@ -49,10 +49,11 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Arham Download Manager Contributors\0"
+      VALUE "CompanyName", "Kamruzzman Shuvo\0"
       VALUE "FileDescription", "Arham Download Manager\0"
       VALUE "FileVersion", "0.1.0\0"
       VALUE "InternalName", "adm-gui\0"
+      VALUE "LegalCopyright", "Copyright (c) 2026 Kamruzzman Shuvo\0"
       VALUE "OriginalFilename", "adm-gui.exe\0"
       VALUE "ProductName", "Arham Download Manager\0"
       VALUE "ProductVersion", "0.1.0\0"

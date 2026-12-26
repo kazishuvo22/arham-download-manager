@@ -5,6 +5,7 @@ use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, Vec2};
 use crate::prefs::AppearanceSettings;
 use crate::theme::{Palette, ThemeMode, ACCENT_PRESETS};
 use crate::ui::format::parse_rate;
+use crate::ui::icons::{paint_icon, IconKind};
 
 /// Active tab inside the Settings window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,6 +13,7 @@ pub enum SettingsTab {
     General,
     Appearance,
     Browser,
+    About,
 }
 
 /// State for the Settings modal dialog.
@@ -80,6 +82,7 @@ pub enum SettingsAction {
     Save(SavedSettings),
     Cancel(AppearanceSettings),
     InstallNativeHost(Option<String>),
+    CopyUrl(String),
 }
 
 pub fn show_settings(
@@ -109,6 +112,7 @@ pub fn show_settings(
                     (SettingsTab::General, "General"),
                     (SettingsTab::Appearance, "Appearance"),
                     (SettingsTab::Browser, "Browser"),
+                    (SettingsTab::About, "About"),
                 ] {
                     let active = dlg.tab == tab;
                     let btn = if active {
@@ -341,6 +345,100 @@ pub fn show_settings(
                         ui.add_space(4.0);
                         ui.label(RichText::new(status).small().color(pal.accent));
                     }
+                }
+
+                SettingsTab::About => {
+                    egui::Frame::NONE
+                        .fill(pal.surface_alt)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(10)
+                        .inner_margin(14.0)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let (logo_rect, _) =
+                                    ui.allocate_exact_size(Vec2::splat(48.0), egui::Sense::hover());
+                                paint_icon(ui.painter(), logo_rect, IconKind::Logo, pal.accent);
+                                ui.add_space(10.0);
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        RichText::new("Arham Download Manager")
+                                            .heading()
+                                            .strong()
+                                            .color(pal.text_primary),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                                            .small()
+                                            .color(pal.text_muted),
+                                    );
+                                });
+                            });
+
+                            ui.add_space(10.0);
+                            ui.separator();
+                            ui.add_space(8.0);
+
+                            ui.label(
+                                RichText::new("DEVELOPED BY")
+                                    .small()
+                                    .strong()
+                                    .color(pal.text_muted),
+                            );
+                            ui.label(
+                                RichText::new("Kamruzzman Shuvo")
+                                    .strong()
+                                    .color(pal.accent),
+                            );
+
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("GITHUB")
+                                    .small()
+                                    .strong()
+                                    .color(pal.text_muted),
+                            );
+                            ui.horizontal(|ui| {
+                                ui.hyperlink_to(
+                                    "https://github.com/kazishuvo22",
+                                    "https://github.com/kazishuvo22",
+                                );
+                                if ui.small_button("Copy").clicked() {
+                                    action = Some(SettingsAction::CopyUrl(
+                                        "https://github.com/kazishuvo22".into(),
+                                    ));
+                                }
+                            });
+
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new("PROJECT REPOSITORY")
+                                    .small()
+                                    .strong()
+                                    .color(pal.text_muted),
+                            );
+                            ui.hyperlink_to(
+                                "https://github.com/kazishuvo22/arham-download-manager",
+                                "https://github.com/kazishuvo22/arham-download-manager",
+                            );
+
+                            ui.add_space(10.0);
+                            ui.separator();
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new("Apache License 2.0 (LICENSE & NOTICE)")
+                                    .small()
+                                    .strong()
+                                    .color(pal.text_muted),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Free to use. If modified or reused, credit to Kamruzzman Shuvo is required.",
+                                )
+                                .small()
+                                .color(pal.text_muted),
+                            );
+                        });
                 }
             }
 

@@ -17,6 +17,7 @@ pub struct ToolbarActions {
     pub resume_all: bool,
     pub start_demo: bool,
     pub open_settings: bool,
+    pub open_about: bool,
     pub toggle_clipboard: bool,
     pub toggle_theme: bool,
 }
@@ -124,6 +125,12 @@ pub fn show(
                         .clicked()
                     {
                         actions.toggle_theme = true;
+                    }
+                    if icon_button(ui, IconKind::Info, "", true, pal)
+                        .on_hover_text("About Arham Download Manager")
+                        .clicked()
+                    {
+                        actions.open_about = true;
                     }
                     if icon_button(ui, IconKind::Settings, "Settings", true, pal)
                         .on_hover_text("Open Settings (Fonts, Colors, Padding, Browser)")
