@@ -20,22 +20,26 @@ import struct
 import zlib
 from pathlib import Path
 
-# Geometric "A" with nested downward chevron (normalized [0, 1] icon coordinates).
-# Each polygon is strictly convex with a tiny center overlap at x=0.50 to avoid seams.
+# Geometric "A" with negative-space downward download arrow (normalized [0, 1] coords).
+# Six strictly convex polygons with 0.001 internal overlap on y=0.570 / y=0.735 to prevent seams.
 GLYPH_POLYGONS: tuple[tuple[tuple[float, float], ...], ...] = (
-    # A left leg (convex pentagon)
-    ((0.435, 0.200), (0.501, 0.200), (0.501, 0.330), (0.295, 0.800), (0.180, 0.800)),
-    # A right leg (convex pentagon)
-    ((0.499, 0.200), (0.565, 0.200), (0.820, 0.800), (0.705, 0.800), (0.499, 0.330)),
-    # Chevron left wing (convex quad)
-    ((0.422, 0.610), (0.501, 0.678), (0.501, 0.800), (0.382, 0.698)),
-    # Chevron right wing (convex quad)
-    ((0.499, 0.678), (0.578, 0.610), (0.618, 0.698), (0.499, 0.800)),
+    # Left-Top (triangle)
+    ((0.364, 0.317), (0.445, 0.570), (0.255, 0.570)),
+    # Left-Mid (trapezoid)
+    ((0.2554, 0.569), (0.350, 0.569), (0.471, 0.735), (0.183, 0.735)),
+    # Left-Foot (parallelogram)
+    ((0.1834, 0.734), (0.345, 0.734), (0.317, 0.800), (0.155, 0.800)),
+    # Right-Top (trapezoid)
+    ((0.437, 0.200), (0.585, 0.200), (0.745, 0.570), (0.555, 0.570)),
+    # Right-Mid (trapezoid)
+    ((0.650, 0.569), (0.7446, 0.569), (0.817, 0.735), (0.529, 0.735)),
+    # Right-Foot (parallelogram)
+    ((0.655, 0.734), (0.8166, 0.734), (0.845, 0.800), (0.683, 0.800)),
 )
 
-# Unified SVG paths in 0..100 viewBox space (scaled x100).
-SVG_PATH_A = "M 43.5 20 H 56.5 L 82 80 H 70.5 L 50 33 L 29.5 80 H 18 Z"
-SVG_PATH_CHEVRON = "M 42.2 61 L 50 67.8 L 57.8 61 L 61.8 69.8 L 50 80 L 38.2 69.8 Z"
+# Unified 2-path SVG in 0..100 viewBox space (scaled x100).
+SVG_PATH_LEFT = "M 36.4 31.7 L 44.5 57 H 35 L 47.1 73.5 H 34.5 L 31.7 80 H 15.5 Z"
+SVG_PATH_RIGHT = "M 43.7 20 H 58.5 L 84.5 80 H 68.3 L 65.5 73.5 H 52.9 L 65 57 H 55.5 Z"
 
 
 def clamp_byte(v: float) -> int:
@@ -177,20 +181,19 @@ def icon_svg() -> str:
     </linearGradient>
   </defs>
   <rect x="4" y="4" width="92" height="92" rx="20" ry="20" fill="url(#adm-bg)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
-  <path d="{SVG_PATH_A}" fill="#FFFFFF"/>
-  <path d="{SVG_PATH_CHEVRON}" fill="#FFFFFF"/>
+  <path d="{SVG_PATH_LEFT}" fill="#FFFFFF"/>
+  <path d="{SVG_PATH_RIGHT}" fill="#FFFFFF"/>
 </svg>
 """
 
 
-def logo_svg(mark_color: str, title_color: str, subtitle_color: str, label: str) -> str:
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 104" width="420" height="104" role="img" aria-label="{label}">
-  <g transform="translate(8, 2)">
-    <path d="{SVG_PATH_A}" fill="{mark_color}"/>
-    <path d="{SVG_PATH_CHEVRON}" fill="{mark_color}"/>
+def logo_svg(mark_color: str, title_color: str, label: str) -> str:
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 100" width="540" height="100" role="img" aria-label="{label}">
+  <g transform="translate(0, 0)">
+    <path d="{SVG_PATH_LEFT}" fill="{mark_color}"/>
+    <path d="{SVG_PATH_RIGHT}" fill="{mark_color}"/>
   </g>
-  <text x="116" y="57" font-family="'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="44" font-weight="700" letter-spacing="-1.2" fill="{title_color}">Arham</text>
-  <text x="118" y="81" font-family="'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="20" font-weight="400" letter-spacing="0.2" fill="{subtitle_color}">Download Manager</text>
+  <text x="112" y="61" font-family="'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="34" font-weight="700" letter-spacing="-0.6" fill="{title_color}">Arham Download Manager</text>
 </svg>
 """
 
@@ -229,13 +232,11 @@ def main() -> None:
         assets_dir / "logo-light.svg": logo_svg(
             mark_color="#0B0D12",
             title_color="#0B0D12",
-            subtitle_color="#0B0D12",
             label="Arham Download Manager",
         ),
         assets_dir / "logo-dark.svg": logo_svg(
             mark_color="#F8FAFC",
             title_color="#F8FAFC",
-            subtitle_color="#CBD5E1",
             label="Arham Download Manager",
         ),
     }
