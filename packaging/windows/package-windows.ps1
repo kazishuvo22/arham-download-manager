@@ -54,6 +54,19 @@ Copy-Item -Path (Join-Path $RepoRoot "LICENSE") -Destination $StageDir -Force
 Copy-Item -Path (Join-Path $RepoRoot "NOTICE") -Destination $StageDir -Force
 Copy-Item -Path (Join-Path $RepoRoot "browser-extension") -Destination (Join-Path $StageDir "browser-extension") -Recurse -Force
 
+# Bundle a ready-to-register Firefox XPI inside browser-extension/ (excluding any existing .xpi).
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$ExtStage = Join-Path $StageDir "browser-extension"
+$XpiOut = Join-Path $ExtStage "arham-download-manager.xpi"
+if (Test-Path $XpiOut) { Remove-Item -Path $XpiOut -Force }
+$XpiZip = [System.IO.Compression.ZipFile]::Open($XpiOut, [System.IO.Compression.ZipArchiveMode]::Create)
+$ExtPrefix = (Resolve-Path $ExtStage).Path.TrimEnd('\') + '\'
+Get-ChildItem -Path $ExtStage -Recurse -File | Where-Object { $_.Extension -ne ".xpi" } | Sort-Object FullName | ForEach-Object {
+    $entryName = $_.FullName.Substring($ExtPrefix.Length).Replace('\', '/')
+    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($XpiZip, $_.FullName, $entryName, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+}
+$XpiZip.Dispose()
+
 $InstallScript = @'
 param(
     [string]$ExtensionId = ""

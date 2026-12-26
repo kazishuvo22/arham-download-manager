@@ -10,10 +10,11 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::install::{
-    build_chromium_manifest_json, install_native_host, uninstall_native_host,
-    DEFAULT_FIREFOX_EXT_ID, HOST_NAME,
+    build_chromium_manifest_json, install_native_host, setup_browsers, uninstall_native_host,
+    DEFAULT_FIREFOX_EXT_ID,
 };
 use crate::protocol::{read_message, write_message};
+use adm_core::browser::HOST_NAME;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -59,8 +60,34 @@ fn main() {
             }
             "--print-manifest" => {
                 let exe = std::env::current_exe().unwrap_or_else(|_| "adm-native-host".into());
+                let ids: Vec<String> = find_flag_value(&args, "--extension-id")
+                    .map(|s| vec![s.to_string()])
+                    .unwrap_or_default();
+                println!("{}", build_chromium_manifest_json(&exe, &ids));
+                return;
+            }
+            "--setup-browsers" => {
+                let exe = match std::env::current_exe() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        eprintln!("Failed to locate executable: {e}");
+                        std::process::exit(1);
+                    }
+                };
+                let ext_dir = find_flag_value(&args, "--extension-dir").map(Path::new);
                 let ext_id = find_flag_value(&args, "--extension-id");
-                println!("{}", build_chromium_manifest_json(&exe, ext_id));
+                match setup_browsers(&exe, ext_dir, ext_id) {
+                    Ok(actions) => {
+                        println!("Configured browser integration for '{HOST_NAME}':");
+                        for act in actions {
+                            println!("  - {act}");
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("Browser setup failed: {e}");
+                        std::process::exit(1);
+                    }
+                }
                 return;
             }
             "--install" => {

@@ -299,7 +299,7 @@ impl eframe::App for SetupApp {
                             );
                             ui.checkbox(
                                 &mut self.register_native_host,
-                                "Register browser extension native messaging host",
+                                "Install & register browser extension (Chrome, Edge, Brave, Firefox)",
                             );
                         });
                     ui.add_space(12.0);

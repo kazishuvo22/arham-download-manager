@@ -118,12 +118,19 @@ pub fn install_all(opts: InstallOptions, exe_path: PathBuf, tx: Sender<ProgressM
 
         if opts.register_native_host {
             let _ = tx.send(ProgressMsg::Status {
-                label: "Registering browser native messaging host...".into(),
+                label: "Registering browser extension & native host...".into(),
                 fraction: 0.97,
             });
             let host = opts.install_dir.join("adm-native-host.exe");
+            let ext_dir = opts.install_dir.join("browser-extension");
             if host.exists() {
-                let _ = Command::new(host).arg("--install").status();
+                let _ = Command::new(host)
+                    .args([
+                        "--setup-browsers",
+                        "--extension-dir",
+                        &ext_dir.to_string_lossy(),
+                    ])
+                    .status();
             }
         }
 
