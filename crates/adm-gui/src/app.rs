@@ -231,6 +231,7 @@ impl eframe::App for AdmApp {
             selected_status,
             self.clipboard.enabled,
             self.theme_mode,
+            pal,
         );
         if tb.open_add_url {
             self.add_dialog.open_with_url(
@@ -391,6 +392,27 @@ impl eframe::App for AdmApp {
                     }
                     RowAction::OpenFolder(path) => open_containing_folder(&path),
                     RowAction::CopyUrl(url) => self.copy_to_clipboard(&url),
+                    RowAction::OpenAddUrl => {
+                        self.add_dialog.open_with_url(
+                            String::new(),
+                            &self.default_download_dir,
+                            self.manager.default_connections(),
+                        );
+                    }
+                    RowAction::StartDemo => {
+                        match demo::start_demo_download(
+                            self.rt.handle(),
+                            &self.manager,
+                            &self.default_download_dir,
+                        ) {
+                            Ok(id) => {
+                                self.selected_id = Some(id);
+                                self.status_toast =
+                                    Some("Started 16 MiB 8-thread local demo".into());
+                            }
+                            Err(e) => self.status_toast = Some(e),
+                        }
+                    }
                 }
             }
         });

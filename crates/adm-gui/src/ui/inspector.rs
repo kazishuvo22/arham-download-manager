@@ -3,6 +3,7 @@ use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Stroke, Ve
 
 use crate::theme::Palette;
 use crate::ui::format::{format_bytes, format_eta, format_speed, parse_rate};
+use crate::ui::icons::{icon_button, IconKind};
 
 /// Action emitted by the live transfer inspector panel.
 #[derive(Debug, Clone)]
@@ -25,9 +26,15 @@ pub fn show(
 
     egui::TopBottomPanel::bottom("adm_inspector")
         .resizable(true)
-        .default_height(225.0)
-        .min_height(175.0)
-        .max_height(360.0)
+        .default_height(232.0)
+        .min_height(180.0)
+        .max_height(380.0)
+        .frame(
+            egui::Frame::NONE
+                .fill(pal.surface_alt)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .inner_margin(egui::Margin::symmetric(14, 10)),
+        )
         .show(ctx, |ui| {
             ui.add_space(4.0);
             // Header row with filename, status, and quick controls.
@@ -55,25 +62,26 @@ pub fn show(
                 );
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Open Folder").clicked() {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if icon_button(ui, IconKind::Folder, "Open Folder", true, pal).clicked() {
                         action = Some(InspectorAction::OpenFolder(item.file_path.clone()));
                     }
-                    if ui.small_button("Copy URL").clicked() {
+                    if icon_button(ui, IconKind::Copy, "Copy URL", true, pal).clicked() {
                         action = Some(InspectorAction::CopyUrl(item.url.clone()));
                     }
                     match item.status {
                         DownloadStatus::Active | DownloadStatus::Pending => {
-                            if ui.small_button("Cancel").clicked() {
+                            if icon_button(ui, IconKind::Stop, "Cancel", true, pal).clicked() {
                                 action = Some(InspectorAction::Cancel(item.id.clone()));
                             }
-                            if ui.small_button("Pause").clicked() {
+                            if icon_button(ui, IconKind::Pause, "Pause", true, pal).clicked() {
                                 action = Some(InspectorAction::Pause(item.id.clone()));
                             }
                         }
                         DownloadStatus::Paused
                         | DownloadStatus::Failed
                         | DownloadStatus::Cancelled => {
-                            if ui.small_button("Resume").clicked() {
+                            if icon_button(ui, IconKind::Play, "Resume", true, pal).clicked() {
                                 action = Some(InspectorAction::Resume(item.id.clone()));
                             }
                         }

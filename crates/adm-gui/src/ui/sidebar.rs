@@ -1,9 +1,10 @@
 use adm_core::{DownloadStatus, FileCategory, ManagedDownload};
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, RichText, Stroke};
 
 use crate::app::StatusFilter;
 use crate::theme::Palette;
 use crate::ui::format::format_speed;
+use crate::ui::icons::{nav_row, IconKind};
 
 pub struct SidebarStats {
     pub aggregate_speed_bps: f64,
@@ -22,18 +23,27 @@ pub fn show(
     let aggregate_speed_bps = stats.aggregate_speed_bps;
     let active_count = stats.active_count;
     let clipboard_enabled = stats.clipboard_enabled;
+    let fs = egui::TextStyle::Body.resolve(&ctx.style()).size;
+    let side_width = (fs * 14.5).clamp(204.0, 250.0);
+
     egui::SidePanel::left("adm_sidebar")
         .resizable(false)
-        .exact_width(196.0)
+        .exact_width(side_width)
+        .frame(
+            egui::Frame::NONE
+                .fill(pal.surface_alt)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .inner_margin(egui::Margin::same(10)),
+        )
         .show(ctx, |ui| {
-            ui.add_space(6.0);
+            ui.add_space(2.0);
             ui.label(
-                RichText::new("STATUS")
+                RichText::new("DOWNLOADS")
                     .small()
                     .strong()
                     .color(pal.text_muted),
             );
-            ui.add_space(2.0);
+            ui.add_space(4.0);
 
             let count_status = |f: StatusFilter| -> usize {
                 items
@@ -52,32 +62,31 @@ pub fn show(
             };
 
             let statuses = [
-                (StatusFilter::All, "All"),
-                (StatusFilter::Active, "Active"),
-                (StatusFilter::Queued, "Queued"),
-                (StatusFilter::Paused, "Paused"),
-                (StatusFilter::Completed, "Completed"),
-                (StatusFilter::Failed, "Failed"),
+                (StatusFilter::All, IconKind::FilterAll, "All"),
+                (StatusFilter::Active, IconKind::Download, "Active"),
+                (StatusFilter::Queued, IconKind::Clock, "Queued"),
+                (StatusFilter::Paused, IconKind::Pause, "Paused"),
+                (StatusFilter::Completed, IconKind::Check, "Completed"),
+                (StatusFilter::Failed, IconKind::Alert, "Failed"),
             ];
 
-            for (filter, label) in statuses {
+            for (filter, icon, label) in statuses {
                 let selected = *status_filter == filter;
-                let text = format!("{label} ({})", count_status(filter));
-                if ui.selectable_label(selected, text).clicked() {
+                if nav_row(ui, icon, label, count_status(filter), selected, pal).clicked() {
                     *status_filter = filter;
                 }
             }
 
             ui.add_space(10.0);
             ui.separator();
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.label(
                 RichText::new("CATEGORIES")
                     .small()
                     .strong()
                     .color(pal.text_muted),
             );
-            ui.add_space(2.0);
+            ui.add_space(4.0);
 
             let count_cat = |c: FileCategory| -> usize {
                 items
@@ -86,30 +95,41 @@ pub fn show(
                     .count()
             };
 
-            if ui
-                .selectable_label(
-                    *category_filter == FileCategory::All,
-                    format!("All ({})", count_cat(FileCategory::All)),
-                )
-                .clicked()
+            if nav_row(
+                ui,
+                IconKind::for_category(FileCategory::All),
+                "All Files",
+                count_cat(FileCategory::All),
+                *category_filter == FileCategory::All,
+                pal,
+            )
+            .clicked()
             {
                 *category_filter = FileCategory::All;
             }
             for cat in FileCategory::ALL_CONCRETE {
                 let selected = *category_filter == cat;
-                let text = format!("{} ({})", cat.label(), count_cat(cat));
-                if ui.selectable_label(selected, text).clicked() {
+                if nav_row(
+                    ui,
+                    IconKind::for_category(cat),
+                    cat.label(),
+                    count_cat(cat),
+                    selected,
+                    pal,
+                )
+                .clicked()
+                {
                     *category_filter = cat;
                 }
             }
 
             ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                ui.add_space(6.0);
+                ui.add_space(2.0);
                 egui::Frame::NONE
-                    .fill(pal.surface_alt)
-                    .stroke(egui::Stroke::new(1.0_f32, pal.border))
-                    .corner_radius(6)
-                    .inner_margin(8.0)
+                    .fill(pal.surface_card)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .corner_radius(9)
+                    .inner_margin(10.0)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(
@@ -118,17 +138,29 @@ pub fn show(
                                 if clipboard_enabled { "Watching" } else { "Off" }
                             ))
                             .small()
-                            .color(pal.text_muted),
+                            .color(if clipboard_enabled {
+                                pal.completed_seg
+                            } else {
+                                pal.text_muted
+                            }),
                         );
                         ui.label(
-                            RichText::new(format!("Active: {active_count}"))
+                            RichText::new(format!("Active transfers: {active_count}"))
                                 .small()
                                 .color(pal.text_muted),
                         );
+                        ui.add_space(2.0);
                         ui.label(
                             RichText::new(format_speed(aggregate_speed_bps))
+                                .size((fs * 1.25).max(16.0))
                                 .strong()
                                 .color(pal.accent),
+                        );
+                        ui.label(
+                            RichText::new("LIVE SPEED")
+                                .small()
+                                .strong()
+                                .color(pal.text_muted),
                         );
                     });
             });

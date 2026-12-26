@@ -1,7 +1,8 @@
 use adm_core::DownloadStatus;
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, RichText, Stroke, Vec2};
 
-use crate::theme::ThemeMode;
+use crate::theme::{Palette, ThemeMode};
+use crate::ui::icons::{icon_button, paint_icon, primary_icon_button, IconKind};
 
 /// Actions emitted by the top toolbar.
 #[derive(Debug, Default)]
@@ -25,19 +26,42 @@ pub fn show(
     selected_status: Option<DownloadStatus>,
     clipboard_enabled: bool,
     theme_mode: ThemeMode,
+    pal: Palette,
 ) -> ToolbarActions {
     let mut actions = ToolbarActions::default();
 
+    let bar_height = {
+        let style = ctx.style();
+        let fs = egui::TextStyle::Button.resolve(&style).size;
+        (fs + style.spacing.button_padding.y * 2.0 + 18.0).max(52.0)
+    };
+
     egui::TopBottomPanel::top("adm_toolbar")
-        .exact_height(46.0)
+        .exact_height(bar_height)
+        .frame(
+            egui::Frame::NONE
+                .fill(pal.surface_alt)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .inner_margin(egui::Margin::symmetric(12, 6)),
+        )
         .show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
 
-                if ui.button(RichText::new("+ Add URL").strong()).clicked() {
+                // Crisp brand badge.
+                let (logo_rect, _) =
+                    ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::hover());
+                paint_icon(ui.painter(), logo_rect, IconKind::Logo, pal.accent);
+                ui.label(RichText::new("Arham").strong().color(pal.text_primary));
+                ui.add_space(4.0);
+
+                ui.separator();
+                ui.add_space(2.0);
+
+                if primary_icon_button(ui, IconKind::Plus, "Add URL", true, pal).clicked() {
                     actions.open_add_url = true;
                 }
-                if ui.button("Batch Import").clicked() {
+                if icon_button(ui, IconKind::Batch, "Batch", true, pal).clicked() {
                     actions.open_batch_import = true;
                 }
 
@@ -55,26 +79,26 @@ pub fn show(
                 );
                 let has_selection = selected_status.is_some();
 
-                if ui
-                    .add_enabled(can_resume, egui::Button::new("Resume"))
+                if icon_button(ui, IconKind::Play, "Resume", can_resume, pal)
+                    .on_hover_text("Resume selected download")
                     .clicked()
                 {
                     actions.resume_selected = true;
                 }
-                if ui
-                    .add_enabled(can_pause, egui::Button::new("Pause"))
+                if icon_button(ui, IconKind::Pause, "Pause", can_pause, pal)
+                    .on_hover_text("Pause selected download")
                     .clicked()
                 {
                     actions.pause_selected = true;
                 }
-                if ui
-                    .add_enabled(can_pause, egui::Button::new("Cancel"))
+                if icon_button(ui, IconKind::Stop, "Cancel", can_pause, pal)
+                    .on_hover_text("Cancel selected download")
                     .clicked()
                 {
                     actions.cancel_selected = true;
                 }
-                if ui
-                    .add_enabled(has_selection, egui::Button::new("Remove"))
+                if icon_button(ui, IconKind::Trash, "Remove", has_selection, pal)
+                    .on_hover_text("Remove selected entry from list")
                     .clicked()
                 {
                     actions.remove_selected = true;
@@ -82,17 +106,7 @@ pub fn show(
 
                 ui.separator();
 
-                if ui.button("Pause All").clicked() {
-                    actions.pause_all = true;
-                }
-                if ui.button("Resume All").clicked() {
-                    actions.resume_all = true;
-                }
-
-                ui.separator();
-
-                if ui
-                    .button("Demo 16 MiB")
+                if icon_button(ui, IconKind::Bolt, "Demo 16 MiB", true, pal)
                     .on_hover_text("Run an in-process 8-thread 16 MiB localhost download demo")
                     .clicked()
                 {
@@ -100,22 +114,39 @@ pub fn show(
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let theme_label = match theme_mode {
-                        ThemeMode::Dark => "Light",
-                        ThemeMode::Light => "Dark",
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let (theme_icon, theme_tip) = match theme_mode {
+                        ThemeMode::Dark => (IconKind::Sun, "Switch to Light theme"),
+                        ThemeMode::Light => (IconKind::Moon, "Switch to Dark theme"),
                     };
-                    if ui.button(theme_label).clicked() {
+                    if icon_button(ui, theme_icon, "", true, pal)
+                        .on_hover_text(theme_tip)
+                        .clicked()
+                    {
                         actions.toggle_theme = true;
                     }
-                    if ui.button("Settings").clicked() {
+                    if icon_button(ui, IconKind::Settings, "Settings", true, pal)
+                        .on_hover_text("Open Settings (Fonts, Colors, Padding, Browser)")
+                        .clicked()
+                    {
                         actions.open_settings = true;
                     }
                     let cb_label = if clipboard_enabled {
-                        "Clipboard: ON"
+                        "Watch ON"
                     } else {
-                        "Clipboard: OFF"
+                        "Watch OFF"
                     };
-                    if ui.selectable_label(clipboard_enabled, cb_label).clicked() {
+                    if clipboard_enabled {
+                        if primary_icon_button(ui, IconKind::Clipboard, cb_label, true, pal)
+                            .on_hover_text("Opt-in clipboard URL watcher")
+                            .clicked()
+                        {
+                            actions.toggle_clipboard = true;
+                        }
+                    } else if icon_button(ui, IconKind::Clipboard, cb_label, true, pal)
+                        .on_hover_text("Opt-in clipboard URL watcher")
+                        .clicked()
+                    {
                         actions.toggle_clipboard = true;
                     }
                 });
