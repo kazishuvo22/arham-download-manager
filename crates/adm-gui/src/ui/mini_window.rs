@@ -144,6 +144,7 @@ pub fn ensure_mini_viewport_for(
                 s.slots.entry(download_id.clone()).or_default().visible = false;
                 s.dismissed_ids.insert(download_id.clone());
             }
+            mini_ctx.request_repaint_of(ViewportId::ROOT);
             return;
         }
 
@@ -160,6 +161,7 @@ pub fn ensure_mini_viewport_for(
         };
 
         if !visible {
+            mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             return;
         }
 
@@ -174,6 +176,7 @@ pub fn ensure_mini_viewport_for(
                 }
             }
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            mini_ctx.request_repaint_of(ViewportId::ROOT);
             return;
         };
 
@@ -376,6 +379,7 @@ pub fn ensure_mini_viewport_for(
                 s.dismissed_ids.insert(download_id.clone());
             }
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            mini_ctx.request_repaint_of(ViewportId::ROOT);
             return;
         }
 
@@ -917,6 +921,7 @@ fn capture_mini_hwnd(exclude_hwnds: &[isize], short_id: &str) -> Option<isize> {
             lparam: isize,
         ) -> i32;
         fn GetWindowTextW(hwnd: isize, buf: *mut u16, max_count: i32) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
     }
 
     extern "system" fn enum_cb(hwnd: isize, lparam: isize) -> i32 {
@@ -934,7 +939,7 @@ fn capture_mini_hwnd(exclude_hwnds: &[isize], short_id: &str) -> Option<isize> {
                     ctx.exact = hwnd;
                     return 0;
                 }
-                if ctx.fallback == 0 && title.contains("Arham") {
+                if ctx.fallback == 0 && IsWindowVisible(hwnd) != 0 && title.contains("Arham") {
                     ctx.fallback = hwnd;
                 }
             }

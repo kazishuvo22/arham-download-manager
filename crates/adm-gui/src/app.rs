@@ -71,7 +71,7 @@ pub struct AdmApp {
     app_icon: Arc<egui::IconData>,
     main_hwnd: Option<isize>,
     pub mini_shared: Arc<Mutex<MiniSharedState>>,
-    registered_mini_ids: Vec<String>,
+    mini_slot_order: Vec<String>,
     pub show_mini_progress_window: bool,
     pub status_filter: StatusFilter,
     pub category_filter: FileCategory,
@@ -230,7 +230,7 @@ impl AdmApp {
             app_icon,
             main_hwnd: native_hwnd,
             mini_shared,
-            registered_mini_ids: Vec::new(),
+            mini_slot_order: Vec::new(),
             auto_check_updates: prefs.auto_check_updates,
             skipped_update_version: prefs.skipped_update_version,
             update_dialog: UpdateDialog::default(),
@@ -457,11 +457,11 @@ impl AdmApp {
         } else {
             None
         };
-        if !self.registered_mini_ids.contains(&id) {
-            self.registered_mini_ids.push(id.clone());
+        if !self.mini_slot_order.contains(&id) {
+            self.mini_slot_order.push(id.clone());
         }
         let slot_index = self
-            .registered_mini_ids
+            .mini_slot_order
             .iter()
             .position(|x| x == &id)
             .unwrap_or(0);
@@ -671,7 +671,7 @@ impl eframe::App for AdmApp {
         }
 
         // Prune mini window slots for downloads that were removed or completed.
-        self.registered_mini_ids.retain(|id| {
+        self.mini_slot_order.retain(|id| {
             all_items
                 .iter()
                 .any(|i| &i.id == id && i.status != adm_core::DownloadStatus::Completed)
@@ -1440,10 +1440,27 @@ impl eframe::App for AdmApp {
             }
         }
 
-        for (idx, id) in self.registered_mini_ids.iter().enumerate() {
+        // Only register currently-visible mini viewports so hidden downloads are destroyed by
+        // `eframe::remove_viewports_not_in` instead of remaining alive as blank windows.
+        let mut visible_mini_ids = Vec::new();
+        if let Ok(mut s) = self.mini_shared.lock() {
+            for (id, slot) in &mut s.slots {
+                if slot.visible {
+                    visible_mini_ids.push(id.clone());
+                } else {
+                    slot.hwnd = None;
+                }
+            }
+        }
+        for id in visible_mini_ids {
+            let idx = self
+                .mini_slot_order
+                .iter()
+                .position(|x| x == &id)
+                .unwrap_or(0);
             mini_window::ensure_mini_viewport_for(
                 ctx,
-                id.clone(),
+                id,
                 idx,
                 Arc::clone(&self.mini_shared),
                 self.manager.clone(),
