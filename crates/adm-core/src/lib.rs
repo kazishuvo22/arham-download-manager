@@ -1,5 +1,6 @@
 //! Arham Download Manager core engine library.
 
+pub mod browser;
 pub mod category;
 pub mod config;
 pub mod engine;
