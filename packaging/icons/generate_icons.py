@@ -188,12 +188,12 @@ def icon_svg() -> str:
 
 
 def logo_svg(mark_color: str, title_color: str, label: str) -> str:
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 100" width="540" height="100" role="img" aria-label="{label}">
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 100" width="620" height="100" role="img" aria-label="{label}">
   <g transform="translate(0, 0)">
     <path d="{SVG_PATH_LEFT}" fill="{mark_color}"/>
     <path d="{SVG_PATH_RIGHT}" fill="{mark_color}"/>
   </g>
-  <text x="112" y="61" font-family="'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="34" font-weight="700" letter-spacing="-0.6" fill="{title_color}">Arham Download Manager</text>
+  <text x="108" y="52" dominant-baseline="central" font-family="'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="34" font-weight="700" letter-spacing="-0.6" fill="{title_color}">Arham Download Manager</text>
 </svg>
 """
 

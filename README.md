@@ -1,9 +1,5 @@
 <p>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.svg" />
-    <img alt="Arham Download Manager" src="assets/logo-light.svg" width="420" />
-  </picture>
+  <img src="assets/icon-256.png" alt="Arham Download Manager" width="84" height="84" />
 </p>
 
 # Arham Download Manager
