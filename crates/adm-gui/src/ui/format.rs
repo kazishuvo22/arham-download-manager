@@ -78,6 +78,31 @@ pub fn parse_rate(raw: &str) -> Result<u64, String> {
     Ok((val * mult as f64) as u64)
 }
 
+/// Opens a downloaded file with the OS default associated application.
+pub fn open_file(path: &Path) {
+    if !path.exists() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(path).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
+}
+
 /// Opens the containing folder and highlights the file when supported by the OS.
 pub fn open_containing_folder(path: &Path) {
     #[cfg(windows)]

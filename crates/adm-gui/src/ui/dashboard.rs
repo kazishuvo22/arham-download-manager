@@ -1,19 +1,34 @@
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
 use adm_core::{DownloadStatus, ManagedDownload};
 use eframe::egui::{self, CornerRadius, RichText, Stroke, Vec2};
 
 use crate::theme::Palette;
 use crate::ui::format::{format_bytes, format_eta, format_speed};
 use crate::ui::icons::{icon_button, paint_icon, primary_icon_button, status_pill, IconKind};
+use crate::ui::toolbar::SelectionSummary;
 
-/// Action triggered from a row or empty-state CTA in the main dashboard.
+/// Action triggered from a row, selection control, or empty-state CTA in the main dashboard.
 #[derive(Debug, Clone)]
 pub enum RowAction {
-    Select(String),
+    SelectSingle(String),
+    ToggleSelect(String),
+    SelectRange(String),
+    SelectAllVisible,
+    ClearSelection,
     Resume(String),
     Pause(String),
+    Restart(String),
     Cancel(String),
     Remove(String),
-    OpenFolder(std::path::PathBuf),
+    ResumeSelected,
+    PauseSelected,
+    RestartSelected,
+    CancelSelected,
+    RemoveSelected,
+    OpenFile(PathBuf),
+    OpenFolder(PathBuf),
     CopyUrl(String),
     OpenAddUrl,
     StartDemo,
@@ -22,7 +37,8 @@ pub enum RowAction {
 pub fn show(
     ui: &mut egui::Ui,
     items: &[&ManagedDownload],
-    selected_id: Option<&str>,
+    selected_ids: &BTreeSet<String>,
+    sel: SelectionSummary,
     search_query: &mut String,
     pal: Palette,
 ) -> Option<RowAction> {
@@ -47,6 +63,17 @@ pub fn show(
                     .small()
                     .color(pal.text_muted),
             );
+            if !selected_ids.is_empty() {
+                if ui.small_button("Clear sel").clicked() {
+                    action = Some(RowAction::ClearSelection);
+                }
+                ui.label(
+                    RichText::new(format!("{} selected", selected_ids.len()))
+                        .small()
+                        .strong()
+                        .color(pal.accent),
+                );
+            }
         });
     });
 
@@ -103,12 +130,26 @@ pub fn show(
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    let all_visible_selected =
+                        !items.is_empty() && items.iter().all(|i| selected_ids.contains(&i.id));
                     egui::Grid::new("downloads_table")
-                        .num_columns(7)
+                        .num_columns(8)
                         .striped(true)
-                        .spacing([14.0, 8.0])
-                        .min_col_width(52.0)
+                        .spacing([12.0, 8.0])
+                        .min_col_width(24.0)
                         .show(ui, |ui| {
+                            let mut select_all = all_visible_selected;
+                            if ui
+                                .checkbox(&mut select_all, "")
+                                .on_hover_text("Select / deselect all visible downloads (Ctrl+A)")
+                                .changed()
+                            {
+                                action = Some(if select_all {
+                                    RowAction::SelectAllVisible
+                                } else {
+                                    RowAction::ClearSelection
+                                });
+                            }
                             for h in [
                                 "Filename", "Category", "Status", "Progress", "Size", "Speed",
                                 "ETA",
@@ -118,7 +159,11 @@ pub fn show(
                             ui.end_row();
 
                             for item in items {
-                                let is_selected = selected_id == Some(item.id.as_str());
+                                let is_selected = selected_ids.contains(&item.id);
+                                let mut row_checked = is_selected;
+                                if ui.checkbox(&mut row_checked, "").changed() {
+                                    action = Some(RowAction::ToggleSelect(item.id.clone()));
+                                }
                                 let display_name = if item.filename.chars().count() > 40 {
                                     let prefix: String = item.filename.chars().take(37).collect();
                                     format!("{prefix}...")
@@ -153,35 +198,135 @@ pub fn show(
                                         .on_hover_text(&item.url);
 
                                     if resp.clicked() {
-                                        action = Some(RowAction::Select(item.id.clone()));
+                                        let mods = ui.input(|i| i.modifiers);
+                                        if mods.shift {
+                                            action = Some(RowAction::SelectRange(item.id.clone()));
+                                        } else if mods.command || mods.ctrl {
+                                            action = Some(RowAction::ToggleSelect(item.id.clone()));
+                                        } else {
+                                            action = Some(RowAction::SelectSingle(item.id.clone()));
+                                        }
                                     }
                                     resp.context_menu(|ui| {
-                                        if ui.button("Resume").clicked() {
-                                            action = Some(RowAction::Resume(item.id.clone()));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Pause").clicked() {
-                                            action = Some(RowAction::Pause(item.id.clone()));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Cancel").clicked() {
-                                            action = Some(RowAction::Cancel(item.id.clone()));
-                                            ui.close_menu();
-                                        }
-                                        ui.separator();
-                                        if ui.button("Open Folder").clicked() {
-                                            action =
-                                                Some(RowAction::OpenFolder(item.file_path.clone()));
-                                            ui.close_menu();
-                                        }
-                                        if ui.button("Copy URL").clicked() {
-                                            action = Some(RowAction::CopyUrl(item.url.clone()));
-                                            ui.close_menu();
-                                        }
-                                        ui.separator();
-                                        if ui.button("Remove").clicked() {
-                                            action = Some(RowAction::Remove(item.id.clone()));
-                                            ui.close_menu();
+                                        if is_selected && selected_ids.len() > 1 {
+                                            let n = selected_ids.len();
+                                            if ui
+                                                .add_enabled(
+                                                    sel.can_resume,
+                                                    egui::Button::new(format!(
+                                                        "Resume Selected ({n})"
+                                                    )),
+                                                )
+                                                .clicked()
+                                            {
+                                                action = Some(RowAction::ResumeSelected);
+                                                ui.close_menu();
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    sel.can_pause,
+                                                    egui::Button::new(format!(
+                                                        "Pause Selected ({n})"
+                                                    )),
+                                                )
+                                                .clicked()
+                                            {
+                                                action = Some(RowAction::PauseSelected);
+                                                ui.close_menu();
+                                            }
+                                            if ui
+                                                .button(format!("Restart Selected ({n})"))
+                                                .clicked()
+                                            {
+                                                action = Some(RowAction::RestartSelected);
+                                                ui.close_menu();
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    sel.can_cancel,
+                                                    egui::Button::new(format!(
+                                                        "Cancel Selected ({n})"
+                                                    )),
+                                                )
+                                                .clicked()
+                                            {
+                                                action = Some(RowAction::CancelSelected);
+                                                ui.close_menu();
+                                            }
+                                            ui.separator();
+                                            if ui.button(format!("Remove Selected ({n})")).clicked()
+                                            {
+                                                action = Some(RowAction::RemoveSelected);
+                                                ui.close_menu();
+                                            }
+                                        } else {
+                                            let can_resume = matches!(
+                                                item.status,
+                                                DownloadStatus::Paused
+                                                    | DownloadStatus::Failed
+                                                    | DownloadStatus::Cancelled
+                                            );
+                                            let can_pause = matches!(
+                                                item.status,
+                                                DownloadStatus::Active | DownloadStatus::Pending
+                                            );
+                                            if ui
+                                                .add_enabled(
+                                                    can_resume,
+                                                    egui::Button::new("Resume"),
+                                                )
+                                                .clicked()
+                                            {
+                                                action = Some(RowAction::Resume(item.id.clone()));
+                                                ui.close_menu();
+                                            }
+                                            if ui
+                                                .add_enabled(can_pause, egui::Button::new("Pause"))
+                                                .clicked()
+                                            {
+                                                action = Some(RowAction::Pause(item.id.clone()));
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("Restart").clicked() {
+                                                action = Some(RowAction::Restart(item.id.clone()));
+                                                ui.close_menu();
+                                            }
+                                            if ui
+                                                .add_enabled(can_pause, egui::Button::new("Cancel"))
+                                                .clicked()
+                                            {
+                                                action = Some(RowAction::Cancel(item.id.clone()));
+                                                ui.close_menu();
+                                            }
+                                            ui.separator();
+                                            if item.status == DownloadStatus::Completed
+                                                && ui.button("Open File").clicked()
+                                            {
+                                                action = Some(RowAction::OpenFile(
+                                                    item.file_path.clone(),
+                                                ));
+                                                ui.close_menu();
+                                            }
+                                            let folder_label = if cfg!(windows) {
+                                                "Open in Explorer"
+                                            } else {
+                                                "Open Folder"
+                                            };
+                                            if ui.button(folder_label).clicked() {
+                                                action = Some(RowAction::OpenFolder(
+                                                    item.file_path.clone(),
+                                                ));
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("Copy URL").clicked() {
+                                                action = Some(RowAction::CopyUrl(item.url.clone()));
+                                                ui.close_menu();
+                                            }
+                                            ui.separator();
+                                            if ui.button("Remove").clicked() {
+                                                action = Some(RowAction::Remove(item.id.clone()));
+                                                ui.close_menu();
+                                            }
                                         }
                                     });
                                 });
@@ -204,12 +349,20 @@ pub fn show(
                                 } else {
                                     pal.accent
                                 };
+                                let pct_color = if pct >= 0.45 {
+                                    egui::Color32::WHITE
+                                } else {
+                                    pal.text_primary
+                                };
                                 ui.add(
                                     egui::ProgressBar::new(pct)
                                         .desired_width(136.0)
                                         .corner_radius(CornerRadius::same(6))
                                         .fill(bar_fill)
-                                        .text(format!("{:5.1}%", pct * 100.0)),
+                                        .text(
+                                            RichText::new(format!("{:5.1}%", pct * 100.0))
+                                                .color(pct_color),
+                                        ),
                                 );
 
                                 let size_str = match item.total_bytes {

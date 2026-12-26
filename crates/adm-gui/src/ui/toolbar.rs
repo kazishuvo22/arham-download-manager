@@ -1,8 +1,17 @@
-use adm_core::DownloadStatus;
 use eframe::egui::{self, RichText, Stroke, Vec2};
 
 use crate::theme::{Palette, ThemeMode};
 use crate::ui::icons::{icon_button, paint_icon, primary_icon_button, IconKind};
+
+/// Capability summary of the currently selected download rows.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SelectionSummary {
+    pub count: usize,
+    pub can_resume: bool,
+    pub can_pause: bool,
+    pub can_cancel: bool,
+    pub can_restart: bool,
+}
 
 /// Actions emitted by the top toolbar.
 #[derive(Debug, Default)]
@@ -11,6 +20,7 @@ pub struct ToolbarActions {
     pub open_batch_import: bool,
     pub resume_selected: bool,
     pub pause_selected: bool,
+    pub restart_selected: bool,
     pub cancel_selected: bool,
     pub remove_selected: bool,
     pub pause_all: bool,
@@ -24,7 +34,7 @@ pub struct ToolbarActions {
 
 pub fn show(
     ctx: &egui::Context,
-    selected_status: Option<DownloadStatus>,
+    sel: SelectionSummary,
     clipboard_enabled: bool,
     theme_mode: ThemeMode,
     pal: Palette,
@@ -68,38 +78,34 @@ pub fn show(
 
                 ui.separator();
 
-                let can_resume = matches!(
-                    selected_status,
-                    Some(
-                        DownloadStatus::Paused | DownloadStatus::Failed | DownloadStatus::Cancelled
-                    )
-                );
-                let can_pause = matches!(
-                    selected_status,
-                    Some(DownloadStatus::Active | DownloadStatus::Pending)
-                );
-                let has_selection = selected_status.is_some();
+                let has_selection = sel.count > 0;
 
-                if icon_button(ui, IconKind::Play, "Resume", can_resume, pal)
-                    .on_hover_text("Resume selected download")
+                if icon_button(ui, IconKind::Play, "Resume", sel.can_resume, pal)
+                    .on_hover_text("Resume selected download(s)")
                     .clicked()
                 {
                     actions.resume_selected = true;
                 }
-                if icon_button(ui, IconKind::Pause, "Pause", can_pause, pal)
-                    .on_hover_text("Pause selected download")
+                if icon_button(ui, IconKind::Pause, "Pause", sel.can_pause, pal)
+                    .on_hover_text("Pause selected download(s)")
                     .clicked()
                 {
                     actions.pause_selected = true;
                 }
-                if icon_button(ui, IconKind::Stop, "Cancel", can_pause, pal)
-                    .on_hover_text("Cancel selected download")
+                if icon_button(ui, IconKind::Restart, "Restart", sel.can_restart, pal)
+                    .on_hover_text("Restart selected download(s) from the beginning")
+                    .clicked()
+                {
+                    actions.restart_selected = true;
+                }
+                if icon_button(ui, IconKind::Stop, "Cancel", sel.can_cancel, pal)
+                    .on_hover_text("Cancel selected download(s)")
                     .clicked()
                 {
                     actions.cancel_selected = true;
                 }
                 if icon_button(ui, IconKind::Trash, "Remove", has_selection, pal)
-                    .on_hover_text("Remove selected entry from list")
+                    .on_hover_text("Remove selected entry/entries from list")
                     .clicked()
                 {
                     actions.remove_selected = true;

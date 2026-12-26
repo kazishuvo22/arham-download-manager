@@ -11,6 +11,7 @@ pub enum IconKind {
     Batch,
     Play,
     Pause,
+    Restart,
     Stop,
     Trash,
     Bolt,
@@ -19,6 +20,7 @@ pub enum IconKind {
     Sun,
     Moon,
     Folder,
+    External,
     Copy,
     Search,
     Check,
@@ -152,6 +154,29 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
                 color,
             );
         }
+        IconKind::Restart => {
+            // Crisp open circular arc (~290 deg) with a directional arrowhead.
+            let r = s * 0.30;
+            let start = -0.35_f32;
+            let end = std::f32::consts::TAU - 1.35;
+            let steps = 16usize;
+            let mut pts = Vec::with_capacity(steps + 1);
+            for i in 0..=steps {
+                let a = start + (end - start) * (i as f32 / steps as f32);
+                pts.push(Pos2::new(c.x + a.cos() * r, c.y + a.sin() * r));
+            }
+            painter.add(Shape::line(pts, st));
+            let tip = Pos2::new(c.x + start.cos() * r, c.y + start.sin() * r);
+            painter.add(Shape::convex_polygon(
+                vec![
+                    tip + Vec2::new(s * 0.11, -s * 0.03),
+                    tip + Vec2::new(-s * 0.04, -s * 0.17),
+                    tip + Vec2::new(-s * 0.08, s * 0.05),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
         IconKind::Stop => {
             painter.rect_filled(
                 Rect::from_center_size(c, Vec2::splat(s * 0.56)),
@@ -204,9 +229,39 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
             }
         }
         IconKind::Moon => {
-            painter.circle_filled(c, s * 0.30, color);
-            let cut = Pos2::new(c.x + s * 0.14, c.y - s * 0.10);
-            painter.circle_filled(cut, s * 0.25, Color32::from_rgb(15, 19, 26));
+            // Transparent-background crescent moon that reads crisply in both Light and Dark modes.
+            let r = s * 0.30;
+            let steps = 16usize;
+            let mut outer = Vec::with_capacity(steps + 1);
+            let a0 = -0.35_f32 * std::f32::consts::PI;
+            let a1 = 0.85_f32 * std::f32::consts::PI;
+            for i in 0..=steps {
+                let a = a0 + (a1 - a0) * (i as f32 / steps as f32);
+                outer.push(Pos2::new(c.x + a.cos() * r, c.y + a.sin() * r));
+            }
+            let tip_a = *outer.first().unwrap();
+            let tip_b = *outer.last().unwrap();
+            let inner_center = Pos2::new(c.x + s * 0.14, c.y - s * 0.12);
+            let ir = r * 0.82;
+            let b0 = (tip_b.y - inner_center.y).atan2(tip_b.x - inner_center.x);
+            let b1 = (tip_a.y - inner_center.y).atan2(tip_a.x - inner_center.x);
+            let mut span = b1 - b0;
+            while span > std::f32::consts::PI {
+                span -= std::f32::consts::TAU;
+            }
+            while span < -std::f32::consts::PI {
+                span += std::f32::consts::TAU;
+            }
+            let mut inner = Vec::with_capacity(steps + 1);
+            for i in 0..=steps {
+                let a = b0 + span * (i as f32 / steps as f32);
+                inner.push(Pos2::new(
+                    inner_center.x + a.cos() * ir,
+                    inner_center.y + a.sin() * ir,
+                ));
+            }
+            painter.add(Shape::line(outer, st));
+            painter.add(Shape::line(inner, st));
         }
         IconKind::Folder => {
             let body = Rect::from_min_max(p(-0.34, -0.18), p(0.34, 0.28));
@@ -214,6 +269,15 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
             painter.line_segment([p(-0.34, -0.18), p(-0.22, -0.30)], st);
             painter.line_segment([p(-0.22, -0.30), p(0.0, -0.30)], st);
             painter.line_segment([p(0.0, -0.30), p(0.08, -0.18)], st);
+        }
+        IconKind::External => {
+            painter.line_segment([p(-0.28, -0.18), p(-0.28, 0.30)], st);
+            painter.line_segment([p(-0.28, 0.30), p(0.24, 0.30)], st);
+            painter.line_segment([p(0.24, 0.30), p(0.24, 0.04)], st);
+            painter.line_segment([p(-0.28, -0.18), p(-0.02, -0.18)], st);
+            painter.line_segment([p(-0.04, 0.06), p(0.30, -0.28)], st);
+            painter.line_segment([p(0.10, -0.28), p(0.30, -0.28)], st);
+            painter.line_segment([p(0.30, -0.28), p(0.30, -0.08)], st);
         }
         IconKind::Copy => {
             let back = Rect::from_min_max(p(-0.28, -0.30), p(0.14, 0.14));
@@ -338,9 +402,11 @@ fn styled_icon_button(
     let icon_sz = (font_id.size * 1.05).clamp(13.0, 18.0);
     let gap = if label.is_empty() { 0.0 } else { 6.0 };
 
+    // Use PLACEHOLDER so `painter.galley(..., fg)` applies the actual button foreground color
+    // in both Light and Dark mode instead of baking white text into the galley.
     let galley = ui
         .painter()
-        .layout_no_wrap(label.to_string(), font_id, Color32::WHITE);
+        .layout_no_wrap(label.to_string(), font_id, Color32::PLACEHOLDER);
     let w = pad.x * 2.0 + icon_sz + gap + galley.size().x;
     let h = (pad.y * 2.0 + galley.size().y.max(icon_sz)).max(26.0);
 
@@ -385,7 +451,7 @@ fn styled_icon_button(
                 pal.surface_card
             };
             let fg = if !enabled {
-                pal.text_muted.gamma_multiply(0.55)
+                pal.text_muted.gamma_multiply(0.60)
             } else if active {
                 pal.accent
             } else {
@@ -488,7 +554,8 @@ pub fn nav_row(
         );
 
         let small_font = egui::TextStyle::Small.resolve(ui.style());
-        let cnt_galley = painter.layout_no_wrap(count.to_string(), small_font, pal.text_muted);
+        let cnt_color = if selected { pal.accent } else { pal.text_muted };
+        let cnt_galley = painter.layout_no_wrap(count.to_string(), small_font, cnt_color);
         let pill_w = (cnt_galley.size().x + 12.0).max(22.0);
         let pill_h = (cnt_galley.size().y + 4.0).max(18.0);
         let pill_rect = Rect::from_center_size(
@@ -510,7 +577,7 @@ pub fn nav_row(
                 pill_rect.center().y - cnt_galley.size().y * 0.5,
             ),
             cnt_galley,
-            if selected { pal.accent } else { pal.text_muted },
+            cnt_color,
         );
     }
 

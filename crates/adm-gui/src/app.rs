@@ -1,3 +1,4 @@
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -21,10 +22,10 @@ use crate::theme::{apply_theme, Palette, ThemeMode};
 use crate::tray::{TrayAction, TrayController};
 use crate::ui::dashboard::{self, RowAction};
 use crate::ui::dialogs::{
-    self, AddUrlAction, AddUrlDialog, BatchDialog, ExtensionSetupAction, ExtensionSetupDialog,
-    RemoveConfirmAction, RemoveConfirmDialog,
+    self, AddUrlAction, AddUrlDialog, BatchDialog, CompletePopupAction, CompletedNotification,
+    ExtensionSetupAction, ExtensionSetupDialog, RemoveConfirmAction, RemoveConfirmDialog,
 };
-use crate::ui::format::open_containing_folder;
+use crate::ui::format::{open_containing_folder, open_file};
 use crate::ui::inspector::{self, InspectorAction};
 use crate::ui::settings::{self, SettingsAction, SettingsDialog, SettingsTab};
 use crate::ui::{sidebar, toolbar};
@@ -46,7 +47,10 @@ pub struct AdmApp {
     pub manager: DownloadManager,
     pub system_default_download_dir: PathBuf,
     pub default_download_dir: PathBuf,
-    pub selected_id: Option<String>,
+    pub selected_ids: BTreeSet<String>,
+    pub primary_selected_id: Option<String>,
+    known_completed_ids: HashSet<String>,
+    completed_popups: VecDeque<CompletedNotification>,
     pub status_filter: StatusFilter,
     pub category_filter: FileCategory,
     pub search_query: String,
@@ -129,12 +133,22 @@ impl AdmApp {
         }
         sync_native_host_background(ext_dir);
 
+        let known_completed_ids: HashSet<String> = manager
+            .list_items()
+            .into_iter()
+            .filter(|i| i.status == adm_core::DownloadStatus::Completed)
+            .map(|i| i.id)
+            .collect();
+
         Self {
             rt,
             manager,
             system_default_download_dir,
             default_download_dir: default_download_dir.clone(),
-            selected_id: None,
+            selected_ids: BTreeSet::new(),
+            primary_selected_id: None,
+            known_completed_ids,
+            completed_popups: VecDeque::new(),
             status_filter: StatusFilter::All,
             category_filter: FileCategory::All,
             search_query: String::new(),
@@ -185,29 +199,55 @@ impl AdmApp {
         self.settings_dialog.open = true;
     }
 
-    fn request_remove(&mut self, id: String, items: &[adm_core::ManagedDownload]) {
-        if !self.confirm_remove {
-            self.execute_remove(&id, self.remove_delete_file);
-            return;
-        }
-        let (filename, file_path) = items
-            .iter()
-            .find(|i| i.id == id)
-            .map(|i| (i.filename.clone(), i.file_path.clone()))
-            .unwrap_or_else(|| (id.clone(), PathBuf::new()));
-        self.remove_dialog
-            .open_for(id, filename, file_path, self.remove_delete_file);
+    fn select_single(&mut self, id: String) {
+        self.selected_ids.clear();
+        self.selected_ids.insert(id.clone());
+        self.primary_selected_id = Some(id);
     }
 
-    fn execute_remove(&mut self, id: &str, delete_from_disk: bool) {
-        if self.selected_id.as_deref() == Some(id) {
-            self.selected_id = None;
+    fn selected_ids_vec(&self) -> Vec<String> {
+        self.selected_ids.iter().cloned().collect()
+    }
+
+    fn request_remove_many(&mut self, ids: Vec<String>, items: &[adm_core::ManagedDownload]) {
+        if ids.is_empty() {
+            return;
         }
-        let _ = self.manager.remove(id, delete_from_disk);
-        self.status_toast = Some(if delete_from_disk {
-            "Removed download and deleted file from disk".into()
-        } else {
-            "Removed download from list".into()
+        if !self.confirm_remove {
+            self.execute_remove_many(&ids, self.remove_delete_file);
+            return;
+        }
+        let mut filenames = Vec::with_capacity(ids.len());
+        let mut file_paths = Vec::with_capacity(ids.len());
+        for id in &ids {
+            if let Some(item) = items.iter().find(|i| &i.id == id) {
+                filenames.push(item.filename.clone());
+                file_paths.push(item.file_path.clone());
+            } else {
+                filenames.push(id.clone());
+                file_paths.push(PathBuf::new());
+            }
+        }
+        self.remove_dialog
+            .open_for_many(ids, filenames, file_paths, self.remove_delete_file);
+    }
+
+    fn execute_remove_many(&mut self, ids: &[String], delete_from_disk: bool) {
+        for id in ids {
+            self.selected_ids.remove(id);
+            if self.primary_selected_id.as_deref() == Some(id.as_str()) {
+                self.primary_selected_id = self.selected_ids.iter().next().cloned();
+            }
+            self.known_completed_ids.remove(id);
+            self.completed_popups.retain(|n| &n.id != id);
+            let _ = self.manager.remove(id, delete_from_disk);
+        }
+        let count = ids.len();
+        self.status_toast = Some(match (delete_from_disk, count == 1) {
+            (true, true) => "Removed download and deleted file from disk".into(),
+            (true, false) => format!("Removed {count} downloads and deleted files from disk"),
+            (false, true) => "Removed download from list".into(),
+            (false, false) => format!("Removed {count} downloads from list"),
         });
     }
 
@@ -272,7 +312,7 @@ impl eframe::App for AdmApp {
 
         // Select and surface downloads handed off from browser extension via local IPC.
         while let Ok(new_id) = self.ipc_notify_rx.try_recv() {
-            self.selected_id = Some(new_id);
+            self.select_single(new_id);
             self.status_toast = Some("Download received from browser extension".into());
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -294,19 +334,58 @@ impl eframe::App for AdmApp {
         let active_count = self.manager.active_count();
         let aggregate_speed = self.manager.aggregate_speed_bps();
 
-        let selected_status = self
-            .selected_id
-            .as_deref()
-            .and_then(|id| all_items.iter().find(|i| i.id == id))
-            .map(|i| i.status);
+        // Keep selection valid after removals.
+        self.selected_ids
+            .retain(|id| all_items.iter().any(|i| &i.id == id));
+        if let Some(ref pid) = self.primary_selected_id {
+            if !all_items.iter().any(|i| &i.id == pid) {
+                self.primary_selected_id = self.selected_ids.iter().next().cloned();
+            }
+        }
 
-        let tb = toolbar::show(
-            ctx,
-            selected_status,
-            self.clipboard.enabled,
-            self.theme_mode,
-            pal,
-        );
+        // Detect newly completed downloads (and allow restarted items to notify again).
+        self.known_completed_ids.retain(|id| {
+            all_items
+                .iter()
+                .any(|i| &i.id == id && i.status == adm_core::DownloadStatus::Completed)
+        });
+        for item in &all_items {
+            if item.status == adm_core::DownloadStatus::Completed
+                && self.known_completed_ids.insert(item.id.clone())
+            {
+                self.completed_popups.push_back(CompletedNotification {
+                    id: item.id.clone(),
+                    filename: item.filename.clone(),
+                    file_path: item.file_path.clone(),
+                    total_bytes: item.total_bytes.unwrap_or(item.downloaded_bytes),
+                });
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
+
+        // Compute aggregate selection capabilities for toolbar & batch context menu.
+        let mut sel = toolbar::SelectionSummary::default();
+        for item in &all_items {
+            if self.selected_ids.contains(&item.id) {
+                sel.count += 1;
+                sel.can_restart = true;
+                match item.status {
+                    adm_core::DownloadStatus::Active | adm_core::DownloadStatus::Pending => {
+                        sel.can_pause = true;
+                        sel.can_cancel = true;
+                    }
+                    adm_core::DownloadStatus::Paused
+                    | adm_core::DownloadStatus::Failed
+                    | adm_core::DownloadStatus::Cancelled => {
+                        sel.can_resume = true;
+                    }
+                    adm_core::DownloadStatus::Completed => {}
+                }
+            }
+        }
+
+        let tb = toolbar::show(ctx, sel, self.clipboard.enabled, self.theme_mode, pal);
         if tb.open_add_url {
             self.add_dialog.open_with_url(
                 String::new(),
@@ -320,24 +399,24 @@ impl eframe::App for AdmApp {
             self.batch_dialog.open = true;
         }
         if tb.resume_selected {
-            if let Some(ref id) = self.selected_id {
-                let _ = self.manager.resume(id);
-            }
+            self.manager.resume_many(&self.selected_ids_vec());
         }
         if tb.pause_selected {
-            if let Some(ref id) = self.selected_id {
-                self.manager.pause(id);
+            self.manager.pause_many(&self.selected_ids_vec());
+        }
+        if tb.restart_selected {
+            let ids = self.selected_ids_vec();
+            for id in &ids {
+                self.known_completed_ids.remove(id);
             }
+            self.manager.restart_many(&ids);
         }
         if tb.cancel_selected {
-            if let Some(ref id) = self.selected_id {
-                self.manager.cancel(id);
-            }
+            self.manager.cancel_many(&self.selected_ids_vec());
         }
         if tb.remove_selected {
-            if let Some(id) = self.selected_id.clone() {
-                self.request_remove(id, &all_items);
-            }
+            let ids = self.selected_ids_vec();
+            self.request_remove_many(ids, &all_items);
         }
         if tb.pause_all {
             self.manager.pause_all();
@@ -352,7 +431,7 @@ impl eframe::App for AdmApp {
                 &self.default_download_dir,
             ) {
                 Ok(id) => {
-                    self.selected_id = Some(id);
+                    self.select_single(id);
                     self.status_toast = Some("Started 16 MiB 8-thread local demo".into());
                 }
                 Err(e) => self.status_toast = Some(e),
@@ -391,10 +470,12 @@ impl eframe::App for AdmApp {
             pal,
         );
 
-        if let Some(selected_item) = self
-            .selected_id
+        let inspector_id = self
+            .primary_selected_id
             .as_deref()
-            .and_then(|id| all_items.iter().find(|i| i.id == id))
+            .or_else(|| self.selected_ids.iter().next().map(|s| s.as_str()));
+        if let Some(selected_item) =
+            inspector_id.and_then(|id| all_items.iter().find(|i| i.id == id))
         {
             if let Some(insp_action) =
                 inspector::show(ctx, selected_item, &mut self.inspector_speed_input, pal)
@@ -404,10 +485,15 @@ impl eframe::App for AdmApp {
                     InspectorAction::Resume(id) => {
                         let _ = self.manager.resume(&id);
                     }
+                    InspectorAction::Restart(id) => {
+                        self.known_completed_ids.remove(&id);
+                        let _ = self.manager.restart(&id);
+                    }
                     InspectorAction::Cancel(id) => self.manager.cancel(&id),
                     InspectorAction::SetSpeedLimit { id, bps } => {
                         self.manager.set_download_speed_limit(&id, bps);
                     }
+                    InspectorAction::OpenFile(path) => open_file(&path),
                     InspectorAction::OpenFolder(path) => open_containing_folder(&path),
                     InspectorAction::CopyUrl(url) => self.copy_to_clipboard(&url),
                 }
@@ -438,24 +524,99 @@ impl eframe::App for AdmApp {
             })
             .collect();
 
+        // Ctrl+A / Cmd+A selects all visible rows when not typing in an input field.
+        if !ctx.wants_keyboard_input()
+            && ctx
+                .input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::A))
+        {
+            self.selected_ids.clear();
+            for item in &filtered {
+                self.selected_ids.insert(item.id.clone());
+            }
+            self.primary_selected_id = filtered.first().map(|i| i.id.clone());
+        }
+
         egui::CentralPanel::default().show(ctx, |ui| {
             if let Some(row_action) = dashboard::show(
                 ui,
                 &filtered,
-                self.selected_id.as_deref(),
+                &self.selected_ids,
+                sel,
                 &mut self.search_query,
                 pal,
             ) {
                 match row_action {
-                    RowAction::Select(id) => self.selected_id = Some(id),
+                    RowAction::SelectSingle(id) => self.select_single(id),
+                    RowAction::ToggleSelect(id) => {
+                        if !self.selected_ids.insert(id.clone()) {
+                            self.selected_ids.remove(&id);
+                            if self.primary_selected_id.as_deref() == Some(id.as_str()) {
+                                self.primary_selected_id = self.selected_ids.iter().next().cloned();
+                            }
+                        } else {
+                            self.primary_selected_id = Some(id);
+                        }
+                    }
+                    RowAction::SelectRange(target_id) => {
+                        let anchor_pos = self
+                            .primary_selected_id
+                            .as_deref()
+                            .and_then(|aid| filtered.iter().position(|i| i.id == aid));
+                        let target_pos = filtered.iter().position(|i| i.id == target_id);
+                        if let (Some(a), Some(b)) = (anchor_pos, target_pos) {
+                            let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                            for item in &filtered[lo..=hi] {
+                                self.selected_ids.insert(item.id.clone());
+                            }
+                        } else {
+                            self.select_single(target_id);
+                        }
+                    }
+                    RowAction::SelectAllVisible => {
+                        for item in &filtered {
+                            self.selected_ids.insert(item.id.clone());
+                        }
+                        if self.primary_selected_id.is_none() {
+                            self.primary_selected_id = filtered.first().map(|i| i.id.clone());
+                        }
+                    }
+                    RowAction::ClearSelection => {
+                        self.selected_ids.clear();
+                        self.primary_selected_id = None;
+                    }
                     RowAction::Resume(id) => {
                         let _ = self.manager.resume(&id);
                     }
                     RowAction::Pause(id) => self.manager.pause(&id),
+                    RowAction::Restart(id) => {
+                        self.known_completed_ids.remove(&id);
+                        let _ = self.manager.restart(&id);
+                    }
                     RowAction::Cancel(id) => self.manager.cancel(&id),
                     RowAction::Remove(id) => {
-                        self.request_remove(id, &all_items);
+                        self.request_remove_many(vec![id], &all_items);
                     }
+                    RowAction::ResumeSelected => {
+                        self.manager.resume_many(&self.selected_ids_vec());
+                    }
+                    RowAction::PauseSelected => {
+                        self.manager.pause_many(&self.selected_ids_vec());
+                    }
+                    RowAction::RestartSelected => {
+                        let ids = self.selected_ids_vec();
+                        for id in &ids {
+                            self.known_completed_ids.remove(id);
+                        }
+                        self.manager.restart_many(&ids);
+                    }
+                    RowAction::CancelSelected => {
+                        self.manager.cancel_many(&self.selected_ids_vec());
+                    }
+                    RowAction::RemoveSelected => {
+                        let ids = self.selected_ids_vec();
+                        self.request_remove_many(ids, &all_items);
+                    }
+                    RowAction::OpenFile(path) => open_file(&path),
                     RowAction::OpenFolder(path) => open_containing_folder(&path),
                     RowAction::CopyUrl(url) => self.copy_to_clipboard(&url),
                     RowAction::OpenAddUrl => {
@@ -472,7 +633,7 @@ impl eframe::App for AdmApp {
                             &self.default_download_dir,
                         ) {
                             Ok(id) => {
-                                self.selected_id = Some(id);
+                                self.select_single(id);
                                 self.status_toast =
                                     Some("Started 16 MiB 8-thread local demo".into());
                             }
@@ -505,7 +666,7 @@ impl eframe::App for AdmApp {
                     config,
                 } => match self.manager.enqueue(url, output_dir, Some(*config)) {
                     Ok(id) => {
-                        self.selected_id = Some(id);
+                        self.select_single(id);
                         self.add_dialog.open = false;
                     }
                     Err(e) => self.add_dialog.error = Some(e.to_string()),
@@ -681,7 +842,7 @@ impl eframe::App for AdmApp {
         if let Some(rm_action) = dialogs::show_remove_confirm(ctx, &mut self.remove_dialog, pal) {
             match rm_action {
                 RemoveConfirmAction::Confirm {
-                    id,
+                    ids,
                     delete_from_disk,
                     dont_ask_again,
                 } => {
@@ -690,9 +851,29 @@ impl eframe::App for AdmApp {
                         self.remove_delete_file = delete_from_disk;
                         self.persist_prefs();
                     }
-                    self.execute_remove(&id, delete_from_disk);
+                    self.execute_remove_many(&ids, delete_from_disk);
                 }
                 RemoveConfirmAction::Cancel => {}
+            }
+        }
+
+        if let Some(done_action) = dialogs::show_download_complete(ctx, &self.completed_popups, pal)
+        {
+            match done_action {
+                CompletePopupAction::OpenFile(path) => {
+                    open_file(&path);
+                    self.completed_popups.pop_front();
+                }
+                CompletePopupAction::OpenInExplorer(path) => {
+                    open_containing_folder(&path);
+                    self.completed_popups.pop_front();
+                }
+                CompletePopupAction::Dismiss => {
+                    self.completed_popups.pop_front();
+                }
+                CompletePopupAction::DismissAll => {
+                    self.completed_popups.clear();
+                }
             }
         }
 

@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Instant;
@@ -551,29 +552,29 @@ pub fn show_extension_setup(
     action
 }
 
-/// State for the Remove Download confirmation modal dialog.
+/// State for the Remove Download confirmation modal dialog (single or batch).
 #[derive(Debug, Default)]
 pub struct RemoveConfirmDialog {
     pub open: bool,
-    pub download_id: String,
-    pub filename: String,
-    pub file_path: PathBuf,
+    pub download_ids: Vec<String>,
+    pub filenames: Vec<String>,
+    pub file_paths: Vec<PathBuf>,
     pub delete_from_disk: bool,
     pub dont_ask_again: bool,
 }
 
 impl RemoveConfirmDialog {
-    pub fn open_for(
+    pub fn open_for_many(
         &mut self,
-        id: String,
-        filename: String,
-        file_path: PathBuf,
+        ids: Vec<String>,
+        filenames: Vec<String>,
+        file_paths: Vec<PathBuf>,
         default_delete_from_disk: bool,
     ) {
         self.open = true;
-        self.download_id = id;
-        self.filename = filename;
-        self.file_path = file_path;
+        self.download_ids = ids;
+        self.filenames = filenames;
+        self.file_paths = file_paths;
         self.delete_from_disk = default_delete_from_disk;
         self.dont_ask_again = false;
     }
@@ -582,7 +583,7 @@ impl RemoveConfirmDialog {
 /// Action emitted by the Remove Download confirmation dialog.
 pub enum RemoveConfirmAction {
     Confirm {
-        id: String,
+        ids: Vec<String>,
         delete_from_disk: bool,
         dont_ask_again: bool,
     },
@@ -594,18 +595,25 @@ pub fn show_remove_confirm(
     dlg: &mut RemoveConfirmDialog,
     pal: Palette,
 ) -> Option<RemoveConfirmAction> {
-    if !dlg.open {
+    if !dlg.open || dlg.download_ids.is_empty() {
         return None;
     }
 
     let mut action = None;
     let mut keep_open = dlg.open;
+    let count = dlg.download_ids.len();
 
-    egui::Window::new("Remove Download")
+    let title = if count == 1 {
+        "Remove Download"
+    } else {
+        "Remove Downloads"
+    };
+
+    egui::Window::new(title)
         .open(&mut keep_open)
         .collapsible(false)
         .resizable(false)
-        .default_width(440.0)
+        .default_width(450.0)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 let (icon_rect, _) =
@@ -618,33 +626,53 @@ pub fn show_remove_confirm(
                 paint_icon(ui.painter(), icon_rect, IconKind::Alert, icon_color);
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "Remove \"{}\" from the download list?",
-                            dlg.filename
-                        ))
-                        .strong()
-                        .color(pal.text_primary),
-                    );
-                    if !dlg.file_path.as_os_str().is_empty() {
+                    if count == 1 {
+                        let name = dlg.filenames.first().map(|s| s.as_str()).unwrap_or("");
                         ui.label(
-                            RichText::new(dlg.file_path.display().to_string())
-                                .small()
-                                .color(pal.text_muted),
+                            RichText::new(format!("Remove \"{name}\" from the download list?"))
+                                .strong()
+                                .color(pal.text_primary),
                         );
+                        if let Some(p) = dlg.file_paths.first().filter(|p| !p.as_os_str().is_empty())
+                        {
+                            ui.label(
+                                RichText::new(p.display().to_string())
+                                    .small()
+                                    .color(pal.text_muted),
+                            );
+                        }
+                    } else {
+                        ui.label(
+                            RichText::new(format!(
+                                "Remove {count} selected downloads from the list?"
+                            ))
+                            .strong()
+                            .color(pal.text_primary),
+                        );
+                        let preview: Vec<&str> =
+                            dlg.filenames.iter().take(3).map(|s| s.as_str()).collect();
+                        let extra = count.saturating_sub(preview.len());
+                        let summary = if extra > 0 {
+                            format!("{}, and {extra} more", preview.join(", "))
+                        } else {
+                            preview.join(", ")
+                        };
+                        ui.label(RichText::new(summary).small().color(pal.text_muted));
                     }
                 });
             });
 
             ui.add_space(12.0);
-            ui.checkbox(
-                &mut dlg.delete_from_disk,
-                "Also delete downloaded file from disk",
-            );
+            let disk_label = if count == 1 {
+                "Also delete downloaded file from disk"
+            } else {
+                "Also delete downloaded files from disk"
+            };
+            ui.checkbox(&mut dlg.delete_from_disk, disk_label);
             if dlg.delete_from_disk {
                 ui.label(
                     RichText::new(
-                        "The local file and any partial .admpart file will be permanently deleted.",
+                        "The local file(s) and any partial .admpart file(s) will be permanently deleted.",
                     )
                     .small()
                     .color(pal.failed_seg),
@@ -657,10 +685,10 @@ pub fn show_remove_confirm(
             ui.separator();
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let confirm_label = if dlg.delete_from_disk {
-                    "Remove & Delete File"
-                } else {
-                    "Remove"
+                let confirm_label = match (dlg.delete_from_disk, count == 1) {
+                    (true, true) => "Remove & Delete File",
+                    (true, false) => "Remove & Delete Files",
+                    (false, _) => "Remove",
                 };
                 let confirm_btn =
                     egui::Button::new(RichText::new(confirm_label).strong().color(Color32::WHITE))
@@ -668,7 +696,7 @@ pub fn show_remove_confirm(
                         .stroke(Stroke::NONE);
                 if ui.add(confirm_btn).clicked() {
                     action = Some(RemoveConfirmAction::Confirm {
-                        id: dlg.download_id.clone(),
+                        ids: dlg.download_ids.clone(),
                         delete_from_disk: dlg.delete_from_disk,
                         dont_ask_again: dlg.dont_ask_again,
                     });
@@ -686,6 +714,120 @@ pub fn show_remove_confirm(
         if action.is_none() {
             action = Some(RemoveConfirmAction::Cancel);
         }
+    }
+
+    action
+}
+
+/// Completed download entry queued for the completion popup.
+#[derive(Debug, Clone)]
+pub struct CompletedNotification {
+    pub id: String,
+    pub filename: String,
+    pub file_path: PathBuf,
+    pub total_bytes: u64,
+}
+
+/// Action emitted by the Download Complete popup dialog.
+pub enum CompletePopupAction {
+    OpenFile(PathBuf),
+    OpenInExplorer(PathBuf),
+    Dismiss,
+    DismissAll,
+}
+
+pub fn show_download_complete(
+    ctx: &egui::Context,
+    queue: &VecDeque<CompletedNotification>,
+    pal: Palette,
+) -> Option<CompletePopupAction> {
+    let item = queue.front()?;
+    let mut action = None;
+    let mut keep_open = true;
+
+    let title = if queue.len() > 1 {
+        format!("Download Complete (1 of {})", queue.len())
+    } else {
+        "Download Complete".into()
+    };
+
+    egui::Window::new(title)
+        .id(egui::Id::new("adm_download_complete_popup"))
+        .open(&mut keep_open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .default_width(450.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let (badge, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(36.0), egui::Sense::hover());
+                let tint = Color32::from_rgba_unmultiplied(
+                    pal.completed_seg.r(),
+                    pal.completed_seg.g(),
+                    pal.completed_seg.b(),
+                    42,
+                );
+                ui.painter()
+                    .rect_filled(badge, CornerRadius::same(10), tint);
+                paint_icon(
+                    ui.painter(),
+                    badge.shrink(8.0),
+                    IconKind::Check,
+                    pal.completed_seg,
+                );
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(&item.filename)
+                            .strong()
+                            .color(pal.text_primary),
+                    );
+                    ui.label(
+                        RichText::new(format!("Size: {}", format_bytes(item.total_bytes)))
+                            .small()
+                            .color(pal.completed_seg),
+                    );
+                });
+            });
+
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(item.file_path.display().to_string())
+                    .small()
+                    .color(pal.text_muted),
+            );
+
+            ui.add_space(14.0);
+            ui.separator();
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if primary_icon_button(ui, IconKind::External, "Open File", true, pal).clicked() {
+                    action = Some(CompletePopupAction::OpenFile(item.file_path.clone()));
+                }
+                let explorer_label = if cfg!(windows) {
+                    "Open in Explorer"
+                } else if cfg!(target_os = "macos") {
+                    "Reveal in Finder"
+                } else {
+                    "Open Folder"
+                };
+                if icon_button(ui, IconKind::Folder, explorer_label, true, pal).clicked() {
+                    action = Some(CompletePopupAction::OpenInExplorer(item.file_path.clone()));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Close").clicked() {
+                        action = Some(CompletePopupAction::Dismiss);
+                    }
+                    if queue.len() > 1 && ui.button("Close All").clicked() {
+                        action = Some(CompletePopupAction::DismissAll);
+                    }
+                });
+            });
+        });
+
+    if !keep_open && action.is_none() {
+        action = Some(CompletePopupAction::Dismiss);
     }
 
     action

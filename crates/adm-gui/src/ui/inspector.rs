@@ -10,8 +10,10 @@ use crate::ui::icons::{icon_button, IconKind};
 pub enum InspectorAction {
     Pause(String),
     Resume(String),
+    Restart(String),
     Cancel(String),
     SetSpeedLimit { id: String, bps: u64 },
+    OpenFile(std::path::PathBuf),
     OpenFolder(std::path::PathBuf),
     CopyUrl(String),
 }
@@ -63,29 +65,44 @@ pub fn show(
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    if icon_button(ui, IconKind::Folder, "Open Folder", true, pal).clicked() {
+                    let folder_label = if cfg!(windows) {
+                        "Open in Explorer"
+                    } else {
+                        "Open Folder"
+                    };
+                    if icon_button(ui, IconKind::Folder, folder_label, true, pal).clicked() {
                         action = Some(InspectorAction::OpenFolder(item.file_path.clone()));
+                    }
+                    if item.status == DownloadStatus::Completed
+                        && icon_button(ui, IconKind::External, "Open File", true, pal).clicked()
+                    {
+                        action = Some(InspectorAction::OpenFile(item.file_path.clone()));
                     }
                     if icon_button(ui, IconKind::Copy, "Copy URL", true, pal).clicked() {
                         action = Some(InspectorAction::CopyUrl(item.url.clone()));
                     }
-                    match item.status {
-                        DownloadStatus::Active | DownloadStatus::Pending => {
-                            if icon_button(ui, IconKind::Stop, "Cancel", true, pal).clicked() {
-                                action = Some(InspectorAction::Cancel(item.id.clone()));
-                            }
-                            if icon_button(ui, IconKind::Pause, "Pause", true, pal).clicked() {
-                                action = Some(InspectorAction::Pause(item.id.clone()));
-                            }
-                        }
-                        DownloadStatus::Paused
-                        | DownloadStatus::Failed
-                        | DownloadStatus::Cancelled => {
-                            if icon_button(ui, IconKind::Play, "Resume", true, pal).clicked() {
-                                action = Some(InspectorAction::Resume(item.id.clone()));
-                            }
-                        }
-                        DownloadStatus::Completed => {}
+                    let can_pause = matches!(
+                        item.status,
+                        DownloadStatus::Active | DownloadStatus::Pending
+                    );
+                    let can_resume = matches!(
+                        item.status,
+                        DownloadStatus::Paused | DownloadStatus::Failed | DownloadStatus::Cancelled
+                    );
+                    if icon_button(ui, IconKind::Restart, "Restart", true, pal)
+                        .on_hover_text("Restart download from byte 0")
+                        .clicked()
+                    {
+                        action = Some(InspectorAction::Restart(item.id.clone()));
+                    }
+                    if icon_button(ui, IconKind::Stop, "Cancel", can_pause, pal).clicked() {
+                        action = Some(InspectorAction::Cancel(item.id.clone()));
+                    }
+                    if icon_button(ui, IconKind::Pause, "Pause", can_pause, pal).clicked() {
+                        action = Some(InspectorAction::Pause(item.id.clone()));
+                    }
+                    if icon_button(ui, IconKind::Play, "Resume", can_resume, pal).clicked() {
+                        action = Some(InspectorAction::Resume(item.id.clone()));
                     }
                 });
             });

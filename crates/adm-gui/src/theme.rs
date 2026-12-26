@@ -66,17 +66,17 @@ impl Palette {
                     surface_alt,
                     surface_card,
                     surface_hover,
-                    border: Color32::from_rgb(38, 48, 66),
+                    border: Color32::from_rgb(51, 65, 85),
                     text_primary: Color32::from_rgb(241, 245, 249),
                     text_muted: Color32::from_rgb(148, 163, 184),
-                    bar_bg: Color32::from_rgb(12, 16, 22),
+                    bar_bg: Color32::from_rgb(13, 17, 24),
                 }
             }
             ThemeMode::Light => {
                 let surface = Color32::from_rgb(244, 246, 250);
                 let surface_alt = Color32::from_rgb(255, 255, 255);
-                let surface_card = Color32::from_rgb(255, 255, 255);
-                let surface_hover = Color32::from_rgb(235, 240, 248);
+                let surface_card = Color32::from_rgb(248, 250, 252);
+                let surface_hover = Color32::from_rgb(232, 238, 247);
                 Self {
                     accent,
                     accent_soft: blend(surface_alt, accent, 0.16),
@@ -90,10 +90,10 @@ impl Palette {
                     surface_alt,
                     surface_card,
                     surface_hover,
-                    border: Color32::from_rgb(220, 227, 238),
+                    border: Color32::from_rgb(203, 213, 225),
                     text_primary: Color32::from_rgb(15, 23, 42),
                     text_muted: Color32::from_rgb(71, 85, 105),
-                    bar_bg: Color32::from_rgb(226, 232, 240),
+                    bar_bg: Color32::from_rgb(220, 227, 238),
                 }
             }
         }
@@ -111,11 +111,40 @@ pub fn apply_theme(ctx: &egui::Context, raw_app: &AppearanceSettings) {
         ThemeMode::Light => egui::Visuals::light(),
     };
 
+    let (control_bg, control_btn_bg, control_border, hover_bg, input_bg, win_fill) =
+        match app.theme_mode {
+            ThemeMode::Dark => (
+                Color32::from_rgb(45, 58, 79),
+                Color32::from_rgb(34, 44, 61),
+                Color32::from_rgb(82, 98, 122),
+                Color32::from_rgb(59, 75, 102),
+                Color32::from_rgb(13, 17, 24),
+                Color32::from_rgb(24, 31, 44),
+            ),
+            ThemeMode::Light => (
+                Color32::from_rgb(212, 221, 234),
+                Color32::from_rgb(238, 242, 248),
+                Color32::from_rgb(148, 163, 184),
+                Color32::from_rgb(203, 213, 225),
+                Color32::from_rgb(238, 242, 248),
+                Color32::WHITE,
+            ),
+        };
+
     visuals.panel_fill = pal.surface;
-    visuals.window_fill = pal.surface_card;
-    visuals.extreme_bg_color = pal.bar_bg;
+    visuals.window_fill = win_fill;
+    visuals.extreme_bg_color = input_bg;
     visuals.faint_bg_color = pal.surface_alt;
-    visuals.selection.bg_fill = pal.accent_soft;
+    visuals.slider_trailing_fill = true;
+    visuals.selection.bg_fill = blend(
+        pal.surface_alt,
+        pal.accent,
+        if matches!(app.theme_mode, ThemeMode::Light) {
+            0.30
+        } else {
+            0.35
+        },
+    );
     visuals.selection.stroke = Stroke::new(1.0_f32, pal.accent);
     visuals.hyperlink_color = pal.accent;
     visuals.window_corner_radius = CornerRadius::same(10);
@@ -127,22 +156,28 @@ pub fn apply_theme(ctx: &egui::Context, raw_app: &AppearanceSettings) {
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(7);
 
-    visuals.widgets.inactive.bg_fill = pal.surface_card;
-    visuals.widgets.inactive.weak_bg_fill = pal.surface_alt;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.border);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
+    visuals.widgets.inactive.bg_fill = control_bg;
+    visuals.widgets.inactive.weak_bg_fill = control_btn_bg;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, control_border);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.5_f32, pal.text_primary);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(7);
 
-    visuals.widgets.hovered.bg_fill = pal.surface_hover;
+    visuals.widgets.hovered.bg_fill = hover_bg;
     visuals.widgets.hovered.weak_bg_fill = pal.surface_hover;
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal.accent);
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.2_f32, pal.accent);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, pal.text_primary);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(7);
+
+    visuals.widgets.open.bg_fill = control_bg;
+    visuals.widgets.open.weak_bg_fill = pal.surface_hover;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, pal.accent);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.5_f32, pal.text_primary);
+    visuals.widgets.open.corner_radius = CornerRadius::same(7);
 
     visuals.widgets.active.bg_fill = pal.accent_soft;
     visuals.widgets.active.weak_bg_fill = pal.accent_soft;
     visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, pal.accent);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, pal.accent);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, pal.accent);
     visuals.widgets.active.corner_radius = CornerRadius::same(7);
 
     let fs = app.font_size;
@@ -194,5 +229,39 @@ fn readable_on(bg: Color32) -> Color32 {
         Color32::from_rgb(10, 15, 24)
     } else {
         Color32::from_rgb(255, 255, 255)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(c: Color32) -> f32 {
+        0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32
+    }
+
+    #[test]
+    fn theme_slider_and_text_contrast_both_modes() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            let ctx = egui::Context::default();
+            let app = AppearanceSettings {
+                theme_mode: mode,
+                ..Default::default()
+            };
+            apply_theme(&ctx, &app);
+            let style = ctx.style();
+            let v = &style.visuals;
+            assert!(v.slider_trailing_fill, "{mode:?}: slider fill must be on");
+            assert_ne!(
+                v.widgets.inactive.bg_fill, v.window_fill,
+                "{mode:?}: slider rail must contrast against window background"
+            );
+            let diff =
+                (luminance(v.widgets.inactive.fg_stroke.color) - luminance(v.window_fill)).abs();
+            assert!(
+                diff > 150.0,
+                "{mode:?}: text luminance contrast too low ({diff})"
+            );
+        }
     }
 }
