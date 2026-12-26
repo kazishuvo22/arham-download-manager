@@ -101,6 +101,7 @@ pub struct AdmApp {
     pub ipc_server: Option<IpcServer>,
     ipc_notify_rx: tokio_mpsc::UnboundedReceiver<String>,
     ipc_incoming_rx: tokio_mpsc::UnboundedReceiver<IncomingDownload>,
+    main_hidden_in_tray: bool,
     quitting: bool,
 }
 
@@ -244,6 +245,7 @@ impl AdmApp {
             ipc_server,
             ipc_notify_rx,
             ipc_incoming_rx,
+            main_hidden_in_tray: false,
             quitting: false,
         };
 
@@ -504,6 +506,7 @@ impl AdmApp {
         for action in pending {
             match action {
                 TrayAction::Show => {
+                    self.main_hidden_in_tray = false;
                     if let Some(ref tray) = self.tray {
                         tray.restore_window();
                     }
@@ -554,6 +557,7 @@ impl AdmApp {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.main_hidden_in_tray = true;
         }
     }
 }
@@ -564,6 +568,7 @@ impl eframe::App for AdmApp {
 
         // Prompt user when a download link is handed off from browser extension via local IPC.
         while let Ok(incoming) = self.ipc_incoming_rx.try_recv() {
+            self.main_hidden_in_tray = false;
             self.queue_incoming_link(incoming, "Browser Extension");
             if let Some(ref tray) = self.tray {
                 tray.restore_window();
@@ -575,6 +580,7 @@ impl eframe::App for AdmApp {
 
         // Select and surface downloads handed off directly (when confirmation popup is disabled).
         while let Ok(new_id) = self.ipc_notify_rx.try_recv() {
+            self.main_hidden_in_tray = false;
             self.select_single(new_id);
             self.status_toast = Some("Download received from browser extension".into());
             if let Some(ref tray) = self.tray {
@@ -587,6 +593,7 @@ impl eframe::App for AdmApp {
 
         // Opt-in clipboard URL detection.
         if let Some(url) = self.clipboard.poll() {
+            self.main_hidden_in_tray = false;
             if self.prompt_on_incoming_link {
                 let filename = extract_filename(None, &url);
                 let cfg = DownloadConfig {
@@ -633,13 +640,21 @@ impl eframe::App for AdmApp {
             tray.sync_progress(&all_items, aggregate_speed, self.appearance.accent_rgb);
         }
 
-        // Sync palette & drain any restart triggers emitted by the deferred mini window.
+        // Sync palette & drain any restart/show-main triggers emitted by deferred mini windows.
         let mut mini_restarted = Vec::new();
+        let mut shown_from_mini = false;
         if let Ok(mut s) = self.mini_shared.lock() {
             s.palette = pal;
             if !s.restarted_ids.is_empty() {
                 mini_restarted.append(&mut s.restarted_ids);
             }
+            if s.main_shown_from_mini {
+                s.main_shown_from_mini = false;
+                shown_from_mini = true;
+            }
+        }
+        if shown_from_mini {
+            self.main_hidden_in_tray = false;
         }
         for id in mini_restarted {
             self.known_completed_ids.remove(&id);
@@ -709,6 +724,7 @@ impl eframe::App for AdmApp {
                     file_path: item.file_path.clone(),
                     total_bytes: item.total_bytes.unwrap_or(item.downloaded_bytes),
                 });
+                self.main_hidden_in_tray = false;
                 if let Some(ref tray) = self.tray {
                     tray.restore_window();
                 }
@@ -1326,6 +1342,7 @@ impl eframe::App for AdmApp {
                         self.settings_dialog.update_check_status =
                             Some(format!("Update available: v{}", update.latest_version));
                         self.update_dialog.show_release(update);
+                        self.main_hidden_in_tray = false;
                         if let Some(ref tray) = self.tray {
                             tray.restore_window();
                         }
@@ -1446,21 +1463,23 @@ impl eframe::App for AdmApp {
         if let Ok(mut s) = self.mini_shared.lock() {
             for (id, slot) in &mut s.slots {
                 if slot.visible {
-                    visible_mini_ids.push(id.clone());
+                    visible_mini_ids.push((id.clone(), slot.rendered_once));
                 } else {
                     slot.hwnd = None;
+                    slot.rendered_once = false;
                 }
             }
         }
-        for id in visible_mini_ids {
+        let mut any_mini_unrendered = false;
+        for (id, rendered_once) in &visible_mini_ids {
             let idx = self
                 .mini_slot_order
                 .iter()
-                .position(|x| x == &id)
+                .position(|x| x == id)
                 .unwrap_or(0);
             mini_window::ensure_mini_viewport_for(
                 ctx,
-                id,
+                id.clone(),
                 idx,
                 Arc::clone(&self.mini_shared),
                 self.manager.clone(),
@@ -1468,12 +1487,25 @@ impl eframe::App for AdmApp {
                 self.main_hwnd,
                 self.tray.is_some(),
             );
+            // `eframe::run::UserEvent::RequestRepaint` drops the initial repaint request sent
+            // before `initialize_all_windows` registers the new Win32 window. Keep requesting
+            // repaint until the deferred viewport has actually painted its first frame.
+            if !rendered_once {
+                any_mini_unrendered = true;
+                ctx.request_repaint_of(mini_viewport_id_for(id));
+            }
         }
 
-        let mini_visible = self.mini_shared.lock().is_ok_and(|s| s.any_visible());
+        if self.main_hidden_in_tray && !any_mini_unrendered && !self.quitting {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+
+        let mini_visible = !visible_mini_ids.is_empty();
         let incoming_probing = self.incoming_popups.front().is_some_and(|p| p.probing);
         let updating = self.update_progress_rx.is_some() || self.update_check_rx.is_some();
-        let interval = if active_count > 0
+        let interval = if any_mini_unrendered {
+            Duration::from_millis(33)
+        } else if active_count > 0
             || mini_visible
             || self.add_dialog.probing
             || incoming_probing
@@ -1484,6 +1516,10 @@ impl eframe::App for AdmApp {
             Duration::from_millis(250)
         };
         ctx.request_repaint_after(interval);
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        egui::Rgba::from(Palette::from_appearance(&self.appearance).surface).to_array()
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

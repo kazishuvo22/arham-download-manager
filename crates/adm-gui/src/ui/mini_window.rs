@@ -21,6 +21,7 @@ pub fn mini_viewport_id_for(id: &str) -> ViewportId {
 #[derive(Debug, Default, Clone)]
 pub struct MiniWindowSlot {
     pub visible: bool,
+    pub rendered_once: bool,
     pub last_title: String,
     pub hwnd: Option<isize>,
 }
@@ -33,6 +34,7 @@ pub struct MiniSharedState {
     pub dismissed_ids: HashSet<String>,
     pub palette: Palette,
     pub restarted_ids: Vec<String>,
+    pub main_shown_from_mini: bool,
 }
 
 impl MiniSharedState {
@@ -42,20 +44,21 @@ impl MiniSharedState {
             dismissed_ids: HashSet::new(),
             palette,
             restarted_ids: Vec::new(),
+            main_shown_from_mini: false,
         }
     }
 
     pub fn open_for(&mut self, id: &str) {
         self.dismissed_ids.remove(id);
-        self.slots.entry(id.to_string()).or_default().visible = true;
+        let slot = self.slots.entry(id.to_string()).or_default();
+        if !slot.visible {
+            slot.rendered_once = false;
+        }
+        slot.visible = true;
     }
 
     pub fn hwnd_for(&self, id: &str) -> Option<isize> {
         self.slots.get(id).and_then(|s| s.hwnd)
-    }
-
-    pub fn any_visible(&self) -> bool {
-        self.slots.values().any(|s| s.visible)
     }
 }
 
@@ -141,7 +144,9 @@ pub fn ensure_mini_viewport_for(
             mini_ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             if let Ok(mut s) = shared.lock() {
-                s.slots.entry(download_id.clone()).or_default().visible = false;
+                let slot = s.slots.entry(download_id.clone()).or_default();
+                slot.visible = false;
+                slot.rendered_once = false;
                 s.dismissed_ids.insert(download_id.clone());
             }
             mini_ctx.request_repaint_of(ViewportId::ROOT);
@@ -173,6 +178,7 @@ pub fn ensure_mini_viewport_for(
             if let Ok(mut s) = shared.lock() {
                 if let Some(slot) = s.slots.get_mut(&download_id) {
                     slot.visible = false;
+                    slot.rendered_once = false;
                 }
             }
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -338,6 +344,13 @@ pub fn ensure_mini_viewport_for(
                 render_mini_body(ui, selected_item, pct_f32, pal);
             });
 
+        if let Ok(mut s) = shared.lock() {
+            s.slots
+                .entry(download_id.clone())
+                .or_default()
+                .rendered_once = true;
+        }
+
         // Subtle crisp 1px outer frame border for the borderless window.
         let full_rect = mini_ctx.screen_rect();
         mini_ctx
@@ -375,7 +388,9 @@ pub fn ensure_mini_viewport_for(
 
         if hide_this_mini {
             if let Ok(mut s) = shared.lock() {
-                s.slots.entry(download_id.clone()).or_default().visible = false;
+                let slot = s.slots.entry(download_id.clone()).or_default();
+                slot.visible = false;
+                slot.rendered_once = false;
                 s.dismissed_ids.insert(download_id.clone());
             }
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -385,8 +400,11 @@ pub fn ensure_mini_viewport_for(
 
         if show_main_window {
             if let Ok(mut s) = shared.lock() {
-                s.slots.entry(download_id.clone()).or_default().visible = false;
+                let slot = s.slots.entry(download_id.clone()).or_default();
+                slot.visible = false;
+                slot.rendered_once = false;
                 s.dismissed_ids.insert(download_id.clone());
+                s.main_shown_from_mini = true;
             }
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             crate::tray::restore_native_window(main_hwnd);
