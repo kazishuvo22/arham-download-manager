@@ -11,6 +11,31 @@ A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded
 - **Crash-Safe Resume:** SQLite (WAL mode) state persistence with `If-Range` (`ETag` / `Last-Modified`) validation to prevent silent file corruption.
 - **Cross-Platform:** Shared Rust engine targeting Windows, macOS, and Linux.
 
+## Screenshots
+
+### Main Dashboard (Dark Mode)
+![Main Download Manager Dashboard](assets/screenshots/01-dashboard-dark.png)
+
+### Add Download URL Dialog
+![Add Download URL Dialog](assets/screenshots/02-add-download-dialog.png)
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="assets/screenshots/03-settings-general.png" alt="General Preferences and Queue Settings" /><br />
+      <sub><strong>General &amp; Queue Settings</strong></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="assets/screenshots/04-settings-appearance.png" alt="Appearance and Theme Customization" /><br />
+      <sub><strong>Appearance &amp; Theme</strong></sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="assets/screenshots/05-settings-browser-integration.png" alt="Browser Extension Bridge Settings" /><br />
+      <sub><strong>Browser Integration</strong></sub>
+    </td>
+  </tr>
+</table>
+
 ## Features
 
 ### High-Speed Multi-Threaded Engine (`adm-core`)
