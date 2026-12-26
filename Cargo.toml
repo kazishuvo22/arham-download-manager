@@ -4,6 +4,7 @@ members = [
     "crates/adm-core",
     "crates/adm-cli",
     "crates/adm-gui",
+    "crates/adm-native-host",
 ]
 
 [workspace.package]

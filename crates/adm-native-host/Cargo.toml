@@ -1,0 +1,16 @@
+[package]
+name = "adm-native-host"
+description = "Lightweight WebExtensions Native Messaging host for Arham Download Manager"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "adm-native-host"
+path = "src/main.rs"
+
+[dependencies]
+adm-core = { path = "../adm-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
