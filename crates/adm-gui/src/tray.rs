@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -10,55 +10,78 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 
 use crate::icon::{generate_app_icon_rgba, generate_progress_tray_icon_rgba};
 use crate::ui::format::format_speed;
+use crate::ui::mini_window::{mini_viewport_id, MiniSharedState};
 
-/// Action emitted by the native system tray menu or icon click.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+const MAIN_TRAY_ID: &str = "adm-main-tray";
+const MINI_TRAY_ID: &str = "adm-mini-tray";
+
+const MAIN_SHOW_ID: &str = "adm_main_show";
+const MAIN_PAUSE_ID: &str = "adm_main_pause";
+const MAIN_RESUME_ID: &str = "adm_main_resume";
+const MAIN_QUIT_ID: &str = "adm_main_quit";
+
+const MINI_SHOW_MAIN_ID: &str = "adm_mini_show_main";
+const MINI_PAUSE_ALL_ID: &str = "adm_mini_pause_all";
+const MINI_DL_PREFIX: &str = "adm_mini_dl:";
+
+/// Action emitted by either the main system tray icon or the separate download progress tray icon.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayAction {
     Show,
-    ShowMini,
+    ShowMini(Option<String>),
     PauseAll,
     ResumeAll,
     Quit,
 }
 
-/// Live aggregate download progress rendered in the tray icon, tooltip, and status menu row.
+/// One active download entry displayed in the separate mini tray menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrayProgressSnapshot {
-    pub active_count: usize,
-    pub percent: Option<u8>,
-    pub tooltip: String,
-    pub menu_status: String,
+pub struct MiniTrayDownloadEntry {
+    pub id: String,
+    pub label: String,
 }
 
-/// Computes the tray percentage, tooltip (clamped for Win32 `szTip`), and top menu status label.
-pub fn compute_tray_progress_snapshot(
+/// Live aggregate download progress rendered in the separate mini download tray icon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MiniTraySnapshot {
+    pub active_count: usize,
+    pub percent: u8,
+    pub tooltip: String,
+    pub entries: Vec<MiniTrayDownloadEntry>,
+}
+
+/// Computes the snapshot for the separate mini download tray icon.
+/// Returns `None` whenever no download is actively downloading (hides the mini tray icon).
+pub fn compute_mini_tray_snapshot(
     items: &[ManagedDownload],
     aggregate_speed_bps: f64,
-) -> TrayProgressSnapshot {
+) -> Option<MiniTraySnapshot> {
     let active: Vec<&ManagedDownload> = items
         .iter()
         .filter(|i| i.status == DownloadStatus::Active)
         .collect();
 
     if active.is_empty() {
-        return TrayProgressSnapshot {
-            active_count: 0,
-            percent: None,
-            tooltip: "Arham Download Manager".into(),
-            menu_status: "Idle — 0 active downloads".into(),
-        };
+        return None;
     }
 
     let mut total_known = 0u64;
     let mut downloaded_known = 0u64;
+    let mut entries = Vec::with_capacity(active.len());
+
     for item in &active {
-        if let Some(total) = item.total_bytes {
-            if total > 0 {
-                total_known = total_known.saturating_add(total);
-                downloaded_known =
-                    downloaded_known.saturating_add(item.downloaded_bytes.min(total));
-            }
-        }
+        let item_label = if let Some(total) = item.total_bytes.filter(|&t| t > 0) {
+            total_known = total_known.saturating_add(total);
+            downloaded_known = downloaded_known.saturating_add(item.downloaded_bytes.min(total));
+            let pct = ((item.downloaded_bytes as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
+            format!("{pct:.1}% — {}", truncate_middle(&item.filename, 36))
+        } else {
+            format!("Active — {}", truncate_middle(&item.filename, 36))
+        };
+        entries.push(MiniTrayDownloadEntry {
+            id: item.id.clone(),
+            label: item_label,
+        });
     }
 
     let pct = if total_known > 0 {
@@ -72,7 +95,7 @@ pub fn compute_tray_progress_snapshot(
 
     let tooltip = if active.len() == 1 {
         let name = active[0].filename.trim();
-        let prefix = format!("Arham DM • {pct}% • {speed_str} — ");
+        let prefix = format!("Downloading • {pct}% • {speed_str} — ");
         let max_name_chars = 120usize.saturating_sub(prefix.chars().count()).max(8);
         let short_name: String = if name.chars().count() > max_name_chars {
             let cut: String = name
@@ -85,27 +108,33 @@ pub fn compute_tray_progress_snapshot(
         };
         format!("{prefix}{short_name}")
     } else {
-        format!("Arham DM • {pct}% • {speed_str} ({} active)", active.len())
+        format!(
+            "Downloading • {pct}% • {speed_str} ({} active)",
+            active.len()
+        )
     };
 
-    let menu_status = format!(
-        "Downloading: {pct}%  •  {speed_str} ({} active)",
-        active.len()
-    );
-
-    TrayProgressSnapshot {
+    Some(MiniTraySnapshot {
         active_count: active.len(),
-        percent: Some(pct),
+        percent: pct,
         tooltip,
-        menu_status,
+        entries,
+    })
+}
+
+fn truncate_middle(s: &str, max_chars: usize) -> String {
+    let len = s.chars().count();
+    if len <= max_chars || max_chars < 6 {
+        return s.to_string();
     }
+    let head = max_chars / 2 - 1;
+    let tail = max_chars - head - 3;
+    let prefix: String = s.chars().take(head).collect();
+    let suffix: String = s.chars().skip(len - tail).collect();
+    format!("{prefix}...{suffix}")
 }
 
 /// Immediately restores and brings a hidden or minimized native window to the foreground.
-///
-/// On Windows, `winit`'s `request_redraw` posts `WM_PAINT`, which Win32 never delivers to a
-/// hidden (`!IsWindowVisible`) window. Restoring via Win32 `ShowWindow` directly from the tray
-/// event callback guarantees `eframe`'s event loop resumes and processes viewport commands.
 pub fn restore_native_window(hwnd: Option<isize>) {
     #[cfg(windows)]
     {
@@ -121,9 +150,7 @@ pub fn restore_native_window(hwnd: Option<isize>) {
                 fn InvalidateRect(hwnd: isize, rect: *const core::ffi::c_void, erase: i32) -> i32;
             }
 
-            // Safety: `h` is the live Win32 HWND obtained from `eframe::CreationContext`
-            // for this application's root window. All called user32 functions accept a valid
-            // HWND and null rect pointer without transferring ownership.
+            // Safety: `h` is the live Win32 HWND obtained for this application's window.
             unsafe {
                 let cmd = if IsIconic(h) != 0 {
                     SW_RESTORE
@@ -143,34 +170,177 @@ pub fn restore_native_window(hwnd: Option<isize>) {
     }
 }
 
-fn build_tray_and_menu(
+struct MiniTrayHandle {
+    tray: TrayIcon,
+    menu: Menu,
+    last_tooltip: String,
+    last_icon_key: Option<(u8, [u8; 3])>,
+    last_entries: Vec<(String, String)>,
+    last_menu_on_left_click: bool,
+}
+
+fn sync_mini_tray(
+    mini_handle: &mut Option<MiniTrayHandle>,
+    mini_active_count: &AtomicUsize,
+    snap: Option<&MiniTraySnapshot>,
+    accent_rgb: [u8; 3],
+) {
+    let Some(snap) = snap else {
+        mini_active_count.store(0, Ordering::Relaxed);
+        *mini_handle = None;
+        return;
+    };
+
+    mini_active_count.store(snap.active_count, Ordering::Relaxed);
+    let menu_on_left = snap.active_count > 1;
+
+    if mini_handle.is_none() {
+        let menu = Menu::new();
+        let (rgba, w, h) = generate_progress_tray_icon_rgba(snap.percent, accent_rgb);
+        let Ok(icon) = Icon::from_rgba(rgba, w, h) else {
+            return;
+        };
+        let Ok(tray) = TrayIconBuilder::new()
+            .with_id(MINI_TRAY_ID)
+            .with_menu(Box::new(menu.clone()))
+            .with_menu_on_left_click(menu_on_left)
+            .with_tooltip(&snap.tooltip)
+            .with_icon(icon)
+            .build()
+        else {
+            return;
+        };
+        *mini_handle = Some(MiniTrayHandle {
+            tray,
+            menu,
+            last_tooltip: snap.tooltip.clone(),
+            last_icon_key: Some((snap.percent, accent_rgb)),
+            last_entries: Vec::new(),
+            last_menu_on_left_click: menu_on_left,
+        });
+    }
+
+    let Some(handle) = mini_handle.as_mut() else {
+        return;
+    };
+
+    if handle.last_tooltip != snap.tooltip {
+        let _ = handle.tray.set_tooltip(Some(&snap.tooltip));
+        handle.last_tooltip.clone_from(&snap.tooltip);
+    }
+
+    let next_icon_key = Some((snap.percent, accent_rgb));
+    if handle.last_icon_key != next_icon_key {
+        let (rgba, w, h) = generate_progress_tray_icon_rgba(snap.percent, accent_rgb);
+        if let Ok(icon) = Icon::from_rgba(rgba, w, h) {
+            let _ = handle.tray.set_icon(Some(icon));
+        }
+        handle.last_icon_key = next_icon_key;
+    }
+
+    if handle.last_menu_on_left_click != menu_on_left {
+        handle.tray.set_show_menu_on_left_click(menu_on_left);
+        handle.last_menu_on_left_click = menu_on_left;
+    }
+
+    let next_entries: Vec<(String, String)> = snap
+        .entries
+        .iter()
+        .map(|e| (e.id.clone(), e.label.clone()))
+        .collect();
+    if handle.last_entries != next_entries {
+        while handle.menu.remove_at(0).is_some() {}
+        for entry in &snap.entries {
+            let item = MenuItem::with_id(
+                format!("{MINI_DL_PREFIX}{}", entry.id),
+                &entry.label,
+                true,
+                None,
+            );
+            let _ = handle.menu.append(&item);
+        }
+        let _ = handle.menu.append(&PredefinedMenuItem::separator());
+        let show_main = MenuItem::with_id(MINI_SHOW_MAIN_ID, "Show Main Window", true, None);
+        let pause_all = MenuItem::with_id(MINI_PAUSE_ALL_ID, "Pause All", true, None);
+        let _ = handle.menu.append(&show_main);
+        let _ = handle.menu.append(&pause_all);
+        handle.last_entries = next_entries;
+    }
+}
+
+fn open_mini_from_tray(
+    ctx: &egui::Context,
+    manager: &DownloadManager,
+    mini_shared: &Arc<Mutex<MiniSharedState>>,
+    main_hwnd: Option<isize>,
+    target_id: Option<String>,
+    action_tx: &mpsc::Sender<TrayAction>,
+) {
+    let resolved_id = target_id.or_else(|| {
+        let items = manager.list_items();
+        items
+            .iter()
+            .find(|i| i.status == DownloadStatus::Active)
+            .or_else(|| items.iter().find(|i| i.status != DownloadStatus::Completed))
+            .map(|i| i.id.clone())
+    });
+
+    let Some(id) = resolved_id else {
+        restore_native_window(main_hwnd);
+        let _ = action_tx.send(TrayAction::Show);
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd_to(
+            egui::ViewportId::ROOT,
+            egui::ViewportCommand::Minimized(false),
+        );
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+        return;
+    };
+
+    let mini_hwnd = if let Ok(mut s) = mini_shared.lock() {
+        s.open_for(id.clone());
+        s.mini_hwnd
+    } else {
+        None
+    };
+
+    let _ = action_tx.send(TrayAction::ShowMini(Some(id)));
+
+    if let Some(h) = mini_hwnd {
+        // Restore the deferred mini window directly without waking a hidden Main Window.
+        restore_native_window(Some(h));
+        let vp = mini_viewport_id();
+        ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Focus);
+        ctx.request_repaint_of(vp);
+    } else {
+        restore_native_window(main_hwnd);
+        ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_main_tray_and_handlers(
     ctx: egui::Context,
     manager: DownloadManager,
+    mini_shared: Arc<Mutex<MiniSharedState>>,
     ipc_endpoint_path: PathBuf,
-    native_hwnd: Option<isize>,
+    main_hwnd: Option<isize>,
     action_tx: mpsc::Sender<TrayAction>,
     quit_requested: Arc<AtomicBool>,
-) -> Option<(TrayIcon, MenuItem)> {
+    mini_active_count: Arc<AtomicUsize>,
+) -> Option<TrayIcon> {
     let (rgba, width, height) = generate_app_icon_rgba();
     let icon = Icon::from_rgba(rgba, width, height).ok()?;
 
     let menu = Menu::new();
-    let status_item = MenuItem::new("Idle — 0 active downloads", false, None);
-    let show_mini_item = MenuItem::new("Show Download Progress", true, None);
-    let show_item = MenuItem::new("Show Main Window", true, None);
-    let pause_all_item = MenuItem::new("Pause All", true, None);
-    let resume_all_item = MenuItem::new("Resume All", true, None);
-    let quit_item = MenuItem::new("Quit", true, None);
+    let show_item = MenuItem::with_id(MAIN_SHOW_ID, "Show Main Window", true, None);
+    let pause_all_item = MenuItem::with_id(MAIN_PAUSE_ID, "Pause All", true, None);
+    let resume_all_item = MenuItem::with_id(MAIN_RESUME_ID, "Resume All", true, None);
+    let quit_item = MenuItem::with_id(MAIN_QUIT_ID, "Quit", true, None);
 
-    let id_show_mini = show_mini_item.id().clone();
-    let id_show = show_item.id().clone();
-    let id_pause_all = pause_all_item.id().clone();
-    let id_resume_all = resume_all_item.id().clone();
-    let id_quit = quit_item.id().clone();
-
-    let _ = menu.append(&status_item);
-    let _ = menu.append(&PredefinedMenuItem::separator());
-    let _ = menu.append(&show_mini_item);
     let _ = menu.append(&show_item);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&pause_all_item);
@@ -179,7 +349,9 @@ fn build_tray_and_menu(
     let _ = menu.append(&quit_item);
 
     let tray = TrayIconBuilder::new()
+        .with_id(MAIN_TRAY_ID)
         .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
         .with_tooltip("Arham Download Manager")
         .with_icon(icon)
         .build()
@@ -187,119 +359,117 @@ fn build_tray_and_menu(
 
     let menu_tx = action_tx.clone();
     let menu_ctx = ctx.clone();
+    let menu_manager = manager.clone();
+    let menu_mini_shared = Arc::clone(&mini_shared);
     let menu_quit_flag = Arc::clone(&quit_requested);
+
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-        if event.id == id_show_mini {
-            restore_native_window(native_hwnd);
-            let _ = menu_tx.send(TrayAction::ShowMini);
-            menu_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            menu_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            menu_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            menu_ctx.request_repaint();
-        } else if event.id == id_show {
-            restore_native_window(native_hwnd);
+        let id_str = event.id.as_ref();
+        if id_str == MAIN_SHOW_ID || id_str == MINI_SHOW_MAIN_ID {
+            restore_native_window(main_hwnd);
             let _ = menu_tx.send(TrayAction::Show);
-            menu_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            menu_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            menu_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            menu_ctx.request_repaint();
-        } else if event.id == id_pause_all {
-            manager.pause_all();
+            menu_ctx
+                .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+            menu_ctx.send_viewport_cmd_to(
+                egui::ViewportId::ROOT,
+                egui::ViewportCommand::Minimized(false),
+            );
+            menu_ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+            menu_ctx.request_repaint_of(egui::ViewportId::ROOT);
+        } else if id_str == MAIN_PAUSE_ID || id_str == MINI_PAUSE_ALL_ID {
+            menu_manager.pause_all();
             let _ = menu_tx.send(TrayAction::PauseAll);
-            menu_ctx.request_repaint();
-        } else if event.id == id_resume_all {
-            manager.resume_all();
+            menu_ctx.request_repaint_of(egui::ViewportId::ROOT);
+        } else if id_str == MAIN_RESUME_ID {
+            menu_manager.resume_all();
             let _ = menu_tx.send(TrayAction::ResumeAll);
-            menu_ctx.request_repaint();
-        } else if event.id == id_quit {
+            menu_ctx.request_repaint_of(egui::ViewportId::ROOT);
+        } else if id_str == MAIN_QUIT_ID {
             menu_quit_flag.store(true, Ordering::SeqCst);
-            manager.pause_all();
+            menu_manager.pause_all();
             let _ = std::fs::remove_file(&ipc_endpoint_path);
             let _ = menu_tx.send(TrayAction::Quit);
-            menu_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            menu_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            menu_ctx.request_repaint();
+            menu_ctx
+                .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+            menu_ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+            menu_ctx.request_repaint_of(egui::ViewportId::ROOT);
 
-            // Safety net: if a hidden Win32 window never pumps another frame,
-            // exit cleanly after giving the event loop a moment to unwind.
             std::thread::spawn(|| {
                 std::thread::sleep(Duration::from_millis(350));
                 std::process::exit(0);
             });
+        } else if let Some(dl_id) = id_str.strip_prefix(MINI_DL_PREFIX) {
+            open_mini_from_tray(
+                &menu_ctx,
+                &menu_manager,
+                &menu_mini_shared,
+                main_hwnd,
+                Some(dl_id.to_string()),
+                &menu_tx,
+            );
         }
     }));
 
     let icon_tx = action_tx;
     let icon_ctx = ctx;
+    let icon_manager = manager;
+    let icon_mini_shared = mini_shared;
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-        if matches!(
-            event,
+        let (tray_id, is_left_trigger) = match event {
             TrayIconEvent::Click {
+                id,
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
-            } | TrayIconEvent::DoubleClick {
+            } => (id, true),
+            TrayIconEvent::DoubleClick {
+                id,
                 button: MouseButton::Left,
                 ..
-            }
-        ) {
-            restore_native_window(native_hwnd);
+            } => (id, true),
+            _ => return,
+        };
+        if !is_left_trigger {
+            return;
+        }
+        if tray_id.as_ref() == MAIN_TRAY_ID {
+            restore_native_window(main_hwnd);
             let _ = icon_tx.send(TrayAction::Show);
-            icon_ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            icon_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            icon_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            icon_ctx.request_repaint();
+            icon_ctx
+                .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+            icon_ctx.send_viewport_cmd_to(
+                egui::ViewportId::ROOT,
+                egui::ViewportCommand::Minimized(false),
+            );
+            icon_ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+            icon_ctx.request_repaint_of(egui::ViewportId::ROOT);
+        } else if tray_id.as_ref() == MINI_TRAY_ID && mini_active_count.load(Ordering::Relaxed) == 1
+        {
+            open_mini_from_tray(
+                &icon_ctx,
+                &icon_manager,
+                &icon_mini_shared,
+                main_hwnd,
+                None,
+                &icon_tx,
+            );
         }
     }));
 
-    Some((tray, status_item))
+    Some(tray)
 }
 
-fn apply_snapshot(
-    tray: &TrayIcon,
-    status_item: &MenuItem,
-    snap: &TrayProgressSnapshot,
-    accent_rgb: [u8; 3],
-    last_tooltip: &mut String,
-    last_menu_status: &mut String,
-    last_icon_key: &mut Option<(u8, [u8; 3])>,
-) {
-    if *last_tooltip != snap.tooltip {
-        let _ = tray.set_tooltip(Some(&snap.tooltip));
-        last_tooltip.clone_from(&snap.tooltip);
-    }
-    if *last_menu_status != snap.menu_status {
-        status_item.set_text(&snap.menu_status);
-        last_menu_status.clone_from(&snap.menu_status);
-    }
-    let next_key = snap.percent.map(|p| (p, accent_rgb));
-    if *last_icon_key != next_key {
-        let (rgba, w, h) = match snap.percent {
-            Some(pct) => generate_progress_tray_icon_rgba(pct, accent_rgb),
-            None => generate_app_icon_rgba(),
-        };
-        if let Ok(icon) = Icon::from_rgba(rgba, w, h) {
-            let _ = tray.set_icon(Some(icon));
-        }
-        *last_icon_key = next_key;
-    }
-}
-
-/// Cross-platform system tray controller with live percentage icon/tooltip updates.
-///
-/// On Windows, the tray icon runs on a dedicated Win32 message-pump thread so percentage
-/// updates and newly completed download wakes continue even while all UI windows are hidden.
+/// Cross-platform system tray controller managing two separate tray icons:
+/// - Main tray icon (always visible, standard logo, restores main window).
+/// - Mini download tray icon (visible only while downloading, live percentage badge,
+///   single click opens mini window directly or lists active downloads when > 1).
 pub struct TrayController {
     #[cfg(not(windows))]
-    tray: TrayIcon,
+    _main_tray: TrayIcon,
     #[cfg(not(windows))]
-    status_item: MenuItem,
+    mini_tray: Option<MiniTrayHandle>,
     #[cfg(not(windows))]
-    last_tooltip: String,
-    #[cfg(not(windows))]
-    last_menu_status: String,
-    #[cfg(not(windows))]
-    last_icon_key: Option<(u8, [u8; 3])>,
+    mini_active_count: Arc<AtomicUsize>,
     #[cfg(windows)]
     stop_flag: Arc<AtomicBool>,
     #[cfg(windows)]
@@ -310,16 +480,16 @@ pub struct TrayController {
 }
 
 impl TrayController {
-    /// Creates the system tray icon, menu, and live progress updater.
-    /// Returns `None` if the OS session does not support tray icons.
     pub fn try_new(
         ctx: egui::Context,
         manager: DownloadManager,
+        mini_shared: Arc<Mutex<MiniSharedState>>,
         ipc_endpoint_path: PathBuf,
         native_hwnd: Option<isize>,
     ) -> Option<Self> {
         let (action_tx, action_rx) = mpsc::channel();
         let quit_requested = Arc::new(AtomicBool::new(false));
+        let mini_active_count = Arc::new(AtomicUsize::new(0));
 
         #[cfg(windows)]
         {
@@ -330,28 +500,29 @@ impl TrayController {
             let thread_stop = Arc::clone(&stop_flag);
             let thread_accent = Arc::clone(&accent_rgb);
             let thread_quit = Arc::clone(&quit_requested);
+            let thread_active_count = Arc::clone(&mini_active_count);
             let thread_ctx = ctx;
             let thread_manager = manager;
 
             std::thread::Builder::new()
                 .name("adm-tray".into())
                 .spawn(move || {
-                    let Some((tray, status_item)) = build_tray_and_menu(
+                    let Some(main_tray) = build_main_tray_and_handlers(
                         thread_ctx.clone(),
                         thread_manager.clone(),
+                        mini_shared,
                         ipc_endpoint_path,
                         native_hwnd,
                         action_tx,
                         thread_quit,
+                        Arc::clone(&thread_active_count),
                     ) else {
                         let _ = init_tx.send(false);
                         return;
                     };
                     let _ = init_tx.send(true);
 
-                    let mut last_tooltip = String::from("Arham Download Manager");
-                    let mut last_menu_status = String::from("Idle — 0 active downloads");
-                    let mut last_icon_key: Option<(u8, [u8; 3])> = None;
+                    let mut mini_handle: Option<MiniTrayHandle> = None;
                     let mut known_completed: std::collections::HashSet<String> = thread_manager
                         .list_items()
                         .into_iter()
@@ -360,19 +531,17 @@ impl TrayController {
                         .collect();
 
                     run_windows_tray_loop(
-                        &tray,
-                        &status_item,
+                        &mut mini_handle,
+                        &thread_active_count,
                         &thread_manager,
                         &thread_ctx,
                         native_hwnd,
                         &thread_stop,
                         &thread_accent,
-                        &mut last_tooltip,
-                        &mut last_menu_status,
-                        &mut last_icon_key,
                         &mut known_completed,
                     );
-                    drop(tray);
+                    drop(mini_handle);
+                    drop(main_tray);
                 })
                 .ok()?;
 
@@ -394,20 +563,20 @@ impl TrayController {
 
         #[cfg(not(windows))]
         {
-            let (tray, status_item) = build_tray_and_menu(
+            let main_tray = build_main_tray_and_handlers(
                 ctx,
                 manager,
+                mini_shared,
                 ipc_endpoint_path,
                 native_hwnd,
                 action_tx,
                 Arc::clone(&quit_requested),
+                Arc::clone(&mini_active_count),
             )?;
             Some(Self {
-                tray,
-                status_item,
-                last_tooltip: String::from("Arham Download Manager"),
-                last_menu_status: String::from("Idle — 0 active downloads"),
-                last_icon_key: None,
+                _main_tray: main_tray,
+                mini_tray: None,
+                mini_active_count,
                 action_rx,
                 quit_requested,
                 native_hwnd,
@@ -415,7 +584,6 @@ impl TrayController {
         }
     }
 
-    /// Updates live progress displayed in the tray icon, tooltip, and status menu item.
     pub fn sync_progress(
         &mut self,
         items: &[ManagedDownload],
@@ -431,30 +599,24 @@ impl TrayController {
         }
         #[cfg(not(windows))]
         {
-            let snap = compute_tray_progress_snapshot(items, aggregate_speed_bps);
-            apply_snapshot(
-                &self.tray,
-                &self.status_item,
-                &snap,
+            let snap = compute_mini_tray_snapshot(items, aggregate_speed_bps);
+            sync_mini_tray(
+                &mut self.mini_tray,
+                &self.mini_active_count,
+                snap.as_ref(),
                 accent_rgb,
-                &mut self.last_tooltip,
-                &mut self.last_menu_status,
-                &mut self.last_icon_key,
             );
         }
     }
 
-    /// Immediately restores and brings the main window to the foreground.
     pub fn restore_window(&self) {
         restore_native_window(self.native_hwnd);
     }
 
-    /// Returns `true` once the user clicked `Quit` from the tray menu.
     pub fn quit_requested(&self) -> bool {
         self.quit_requested.load(Ordering::SeqCst)
     }
 
-    /// Non-blockingly receives the next pending tray action, if any.
     pub fn poll(&self) -> Option<TrayAction> {
         self.action_rx.try_recv().ok()
     }
@@ -470,16 +632,13 @@ impl Drop for TrayController {
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
 fn run_windows_tray_loop(
-    tray: &TrayIcon,
-    status_item: &MenuItem,
+    mini_handle: &mut Option<MiniTrayHandle>,
+    mini_active_count: &AtomicUsize,
     manager: &DownloadManager,
     ctx: &egui::Context,
     native_hwnd: Option<isize>,
     stop_flag: &AtomicBool,
     accent_rgb: &Mutex<[u8; 3]>,
-    last_tooltip: &mut String,
-    last_menu_status: &mut String,
-    last_icon_key: &mut Option<(u8, [u8; 3])>,
     known_completed: &mut std::collections::HashSet<String>,
 ) {
     #[repr(C)]
@@ -516,10 +675,8 @@ fn run_windows_tray_loop(
     }
 
     while !stop_flag.load(Ordering::Relaxed) {
-        // Safety: `Msg` matches Win32 `MSG` layout; waits up to 300ms for queued tray messages
-        // and dispatches them on the thread that created `TrayIcon`.
         unsafe {
-            MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 300, QS_ALLINPUT);
+            MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 250, QS_ALLINPUT);
             let mut msg = std::mem::zeroed::<Msg>();
             while PeekMessageW(&mut msg, 0, 0, 0, PM_REMOVE) != 0 {
                 TranslateMessage(&msg);
@@ -534,19 +691,9 @@ fn run_windows_tray_loop(
         let items = manager.list_items();
         let speed = manager.aggregate_speed_bps();
         let accent = accent_rgb.lock().map(|g| *g).unwrap_or([56, 189, 248]);
-        let snap = compute_tray_progress_snapshot(&items, speed);
-        apply_snapshot(
-            tray,
-            status_item,
-            &snap,
-            accent,
-            last_tooltip,
-            last_menu_status,
-            last_icon_key,
-        );
+        let snap = compute_mini_tray_snapshot(&items, speed);
+        sync_mini_tray(mini_handle, mini_active_count, snap.as_ref(), accent);
 
-        // If a download finishes while all windows are hidden in tray, wake the GUI so
-        // the Download Complete popup surfaces immediately.
         known_completed.retain(|id| {
             items
                 .iter()
@@ -560,10 +707,13 @@ fn run_windows_tray_loop(
         }
         if newly_completed {
             restore_native_window(native_hwnd);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            ctx.request_repaint();
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd_to(
+                egui::ViewportId::ROOT,
+                egui::ViewportCommand::Minimized(false),
+            );
+            ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     }
 }
@@ -600,31 +750,35 @@ mod tests {
     }
 
     #[test]
-    fn tray_snapshot_reports_idle_when_no_active_downloads() {
+    fn mini_tray_snapshot_is_none_when_no_active_downloads() {
         let paused = sample_item("1", "a.zip", DownloadStatus::Paused, 50, Some(100));
-        let snap = compute_tray_progress_snapshot(&[paused], 0.0);
-        assert_eq!(snap.active_count, 0);
-        assert_eq!(snap.percent, None);
-        assert_eq!(snap.tooltip, "Arham Download Manager");
-        assert!(snap.menu_status.starts_with("Idle"));
+        let done = sample_item("2", "b.zip", DownloadStatus::Completed, 100, Some(100));
+        assert!(compute_mini_tray_snapshot(&[paused, done], 0.0).is_none());
     }
 
     #[test]
-    fn tray_snapshot_computes_single_and_multi_percentages_and_clamps_tooltip() {
+    fn mini_tray_snapshot_lists_entries_and_clamps_tooltip() {
         let long_name = format!("{}.zip", "very-long-archive-name-".repeat(8));
         let single = sample_item("1", &long_name, DownloadStatus::Active, 45, Some(100));
-        let snap_one = compute_tray_progress_snapshot(&[single], 2.0 * 1024.0 * 1024.0);
+        let snap_one = compute_mini_tray_snapshot(&[single], 2.0 * 1024.0 * 1024.0)
+            .expect("single active snapshot");
         assert_eq!(snap_one.active_count, 1);
-        assert_eq!(snap_one.percent, Some(45));
-        assert!(snap_one.tooltip.contains("45%"));
+        assert_eq!(snap_one.percent, 45);
+        assert_eq!(snap_one.entries.len(), 1);
+        assert!(snap_one.entries[0].label.contains("45.0%"));
         assert!(snap_one.tooltip.chars().count() <= 120);
 
-        let a = sample_item("1", "a.zip", DownloadStatus::Active, 50, Some(100));
-        let b = sample_item("2", "b.zip", DownloadStatus::Active, 150, Some(300));
-        let snap_multi = compute_tray_progress_snapshot(&[a, b], 4.0 * 1024.0 * 1024.0);
+        let a = sample_item("1", "alpha.zip", DownloadStatus::Active, 50, Some(100));
+        let b = sample_item("2", "beta.iso", DownloadStatus::Active, 150, Some(300));
+        let snap_multi = compute_mini_tray_snapshot(&[a, b], 4.0 * 1024.0 * 1024.0)
+            .expect("multi active snapshot");
         assert_eq!(snap_multi.active_count, 2);
-        assert_eq!(snap_multi.percent, Some(50));
+        assert_eq!(snap_multi.percent, 50);
+        assert_eq!(snap_multi.entries.len(), 2);
+        assert!(snap_multi.entries[0].label.contains("alpha.zip"));
+        assert!(snap_multi.entries[0].label.contains("50.0%"));
+        assert!(snap_multi.entries[1].label.contains("beta.iso"));
+        assert!(snap_multi.entries[1].label.contains("50.0%"));
         assert!(snap_multi.tooltip.contains("2 active"));
-        assert!(snap_multi.menu_status.contains("50%"));
     }
 }

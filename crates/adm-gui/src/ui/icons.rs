@@ -34,6 +34,9 @@ pub enum IconKind {
     File,
     FilterAll,
     Info,
+    TrayMinimize,
+    WindowMinimize,
+    WindowClose,
 }
 
 impl IconKind {
@@ -348,6 +351,21 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, kind: IconKind, color: Co
             painter.circle_stroke(c, s * 0.34, st);
             painter.circle_filled(p(0.0, -0.16), (s * 0.06).max(1.2), color);
             painter.line_segment([p(0.0, -0.02), p(0.0, 0.20)], st);
+        }
+        IconKind::TrayMinimize => {
+            painter.line_segment([p(0.0, -0.30), p(0.0, 0.10)], st);
+            painter.line_segment([p(-0.18, -0.06), p(0.0, 0.12)], st);
+            painter.line_segment([p(0.18, -0.06), p(0.0, 0.12)], st);
+            painter.line_segment([p(-0.30, 0.28), p(0.30, 0.28)], st);
+            painter.line_segment([p(-0.30, 0.18), p(-0.30, 0.28)], st);
+            painter.line_segment([p(0.30, 0.18), p(0.30, 0.28)], st);
+        }
+        IconKind::WindowMinimize => {
+            painter.line_segment([p(-0.28, 0.06), p(0.28, 0.06)], st);
+        }
+        IconKind::WindowClose => {
+            painter.line_segment([p(-0.24, -0.24), p(0.24, 0.24)], st);
+            painter.line_segment([p(0.24, -0.24), p(-0.24, 0.24)], st);
         }
     }
 }

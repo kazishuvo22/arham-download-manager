@@ -223,7 +223,17 @@ pub fn show_settings(
                     ui.add_space(8.0);
                     ui.checkbox(
                         &mut dlg.clipboard_watch,
-                        "Watch clipboard for downloadable URLs (opt-in)",
+                        "Watch clipboard for downloadable links",
+                    )
+                    .on_hover_text(
+                        "Automatically detects copied direct file links (.zip, .exe, .mp4, .pdf, .iso, etc.) and opens the Start Download popup.",
+                    );
+                    ui.label(
+                        RichText::new(
+                            "    Copying a direct file link (.zip, .exe, .mp4, .pdf, .iso, etc.) opens the Start Download popup.",
+                        )
+                        .small()
+                        .color(pal.text_muted),
                     );
                     ui.checkbox(
                         &mut dlg.minimize_to_tray,

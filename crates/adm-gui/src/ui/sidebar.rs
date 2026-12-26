@@ -75,8 +75,8 @@ pub fn show(
                             );
                             ui.label(
                                 RichText::new(format!(
-                                    "Clipboard: {}",
-                                    if clipboard_enabled { "Watching" } else { "Off" }
+                                    "Clipboard monitor: {}",
+                                    if clipboard_enabled { "ON" } else { "OFF" }
                                 ))
                                 .small()
                                 .color(if clipboard_enabled {
@@ -84,6 +84,9 @@ pub fn show(
                                 } else {
                                     pal.text_muted
                                 }),
+                            )
+                            .on_hover_text(
+                                "When ON, copying a direct download link (.zip, .exe, .mp4, .pdf, .iso, etc.) automatically opens the Start Download popup.",
                             );
                         });
                 });

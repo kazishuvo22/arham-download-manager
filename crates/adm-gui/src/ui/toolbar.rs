@@ -127,19 +127,24 @@ pub fn show(
                         let right_resp = ui.horizontal_centered(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let cb_label = if clipboard_enabled {
-                                "Watch ON"
+                                "Clipboard: ON"
                             } else {
-                                "Watch OFF"
+                                "Clipboard: OFF"
+                            };
+                            let cb_tip = if clipboard_enabled {
+                                "Clipboard Monitor (ON)\nAutomatically detects copied direct download links (.zip, .exe, .mp4, .pdf, .iso, etc.) and opens the Start Download popup.\nClick to turn off."
+                            } else {
+                                "Clipboard Monitor (OFF)\nWhen enabled, copying any direct download link (.zip, .exe, .mp4, .pdf, .iso, etc.) automatically opens the Start Download popup.\nClick to enable."
                             };
                             if clipboard_enabled {
                                 if primary_icon_button(ui, IconKind::Clipboard, cb_label, true, pal)
-                                    .on_hover_text("Opt-in clipboard URL watcher")
+                                    .on_hover_text(cb_tip)
                                     .clicked()
                                 {
                                     actions.toggle_clipboard = true;
                                 }
                             } else if icon_button(ui, IconKind::Clipboard, cb_label, true, pal)
-                                .on_hover_text("Opt-in clipboard URL watcher")
+                                .on_hover_text(cb_tip)
                                 .clicked()
                             {
                                 actions.toggle_clipboard = true;
