@@ -26,7 +26,7 @@ Local communication between the native messaging host and the desktop applicatio
 ## 3. Desktop Application
 
 - **User-Initiated Downloads:** The desktop application connects only to the URLs you explicitly choose to download.
-- **Optional Update Checks:** By default, the desktop application checks the public GitHub Releases API (`https://api.github.com/repos/kazishuvo22/arham-download-manager/releases/latest`) on startup to notify you when a newer version is available. This check does not send any personal data or usage analytics and can be disabled at any time in **Settings → About**.
+- **Optional Update Checks:** By default, the desktop application checks the public GitHub Releases page (`https://github.com/kazishuvo22/arham-download-manager/releases/latest`, with fallback to the public GitHub Releases API) on startup to notify you when a newer version is available. This check does not send any personal data or usage analytics and can be disabled at any time in **Settings → About**.
 - **Local Storage:** Download history (`downloads.db`) and application preferences (`gui_settings.json`) are stored locally on your device.
 
 ## 4. Open Source & Transparency

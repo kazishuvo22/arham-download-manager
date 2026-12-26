@@ -9,6 +9,9 @@ use serde::Deserialize;
 use crate::verifier::verify_sha256;
 
 pub const GITHUB_REPO: &str = "kazishuvo22/arham-download-manager";
+pub const GITHUB_WEB_BASE: &str = "https://github.com/kazishuvo22/arham-download-manager";
+pub const GITHUB_RAW_BASE: &str =
+    "https://raw.githubusercontent.com/kazishuvo22/arham-download-manager";
 pub const LATEST_RELEASE_API: &str =
     "https://api.github.com/repos/kazishuvo22/arham-download-manager/releases/latest";
 pub const RELEASES_PAGE_URL: &str =
@@ -56,6 +59,11 @@ struct GithubRelease {
     prerelease: bool,
     #[serde(default)]
     assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WebLatestRelease {
+    tag_name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -126,6 +134,68 @@ pub fn parse_sha256_for_asset(checksums_text: &str, asset_name: &str) -> Option<
     None
 }
 
+/// Extracts the release tag from a GitHub web release URL such as
+/// `https://github.com/<owner>/<repo>/releases/tag/v0.3.0`.
+fn extract_tag_from_release_url(url: &str) -> Option<String> {
+    let (_, tail) = url.split_once("/releases/tag/")?;
+    let clean = tail
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(tail)
+        .trim_end_matches('/')
+        .trim();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean.to_string())
+    }
+}
+
+/// Parses `SHA256SUMS.txt` lines into `GithubAsset` entries pointing at `download_base`.
+fn parse_assets_from_sha256sums(checksums_text: &str, download_base: &str) -> Vec<GithubAsset> {
+    let base = download_base.trim_end_matches('/');
+    let mut assets = Vec::new();
+    for line in checksums_text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((hash, rest)) = line.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let hash = hash.trim();
+        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let file_part = rest.trim().trim_start_matches('*').trim_start_matches("./");
+        let file_leaf = file_part.rsplit(['/', '\\']).next().unwrap_or(file_part);
+        if file_leaf.is_empty() {
+            continue;
+        }
+        assets.push(GithubAsset {
+            name: file_leaf.to_string(),
+            browser_download_url: format!("{base}/{file_leaf}"),
+            size: 0,
+        });
+    }
+    assets
+}
+
+fn canonical_platform_asset_name(os: &str, arch: &str, version: &str) -> Option<String> {
+    match os {
+        "windows" => Some(format!("ArhamDownloadManager-{version}-Setup.exe")),
+        "macos" => {
+            if arch == "aarch64" {
+                Some(format!("arham-download-manager-{version}-macos-arm64.dmg"))
+            } else {
+                Some(format!("arham-download-manager-{version}-macos-x64.dmg"))
+            }
+        }
+        "linux" => Some(format!("arham-download-manager-{version}-linux-x64.tar.gz")),
+        _ => None,
+    }
+}
+
 fn select_platform_asset<'a>(
     assets: &'a [GithubAsset],
     os: &str,
@@ -160,8 +230,143 @@ fn select_platform_asset<'a>(
 }
 
 /// Checks GitHub Releases for a newer version matching the current OS and architecture.
+///
+/// Prefers the public GitHub web releases endpoint (not subject to the 60 req/hr REST API
+/// rate limit that returns HTTP 403 on shared IPs) and falls back to the REST API if needed.
 pub async fn check_for_update() -> Result<Option<ReleaseUpdate>, String> {
-    check_for_update_from_url(LATEST_RELEASE_API, crate::VERSION).await
+    match check_for_update_via_web(GITHUB_WEB_BASE, GITHUB_RAW_BASE, crate::VERSION).await {
+        Ok(res) => Ok(res),
+        Err(web_err) => match check_for_update_from_url(LATEST_RELEASE_API, crate::VERSION).await {
+            Ok(res) => Ok(res),
+            Err(api_err) => Err(format!("{api_err} (web fallback failed: {web_err})")),
+        },
+    }
+}
+
+/// Checks GitHub's web `/releases/latest` endpoint (avoiding REST API 403 rate limits),
+/// discovers platform assets via `SHA256SUMS.txt` (or canonical filename), and fetches notes.
+pub async fn check_for_update_via_web(
+    web_base: &str,
+    raw_base: &str,
+    current_version: &str,
+) -> Result<Option<ReleaseUpdate>, String> {
+    let web_base = web_base.trim_end_matches('/');
+    let raw_base = raw_base.trim_end_matches('/');
+    let client = reqwest::Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .user_agent(format!("ArhamDownloadManager/{current_version}"))
+        .build()
+        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))?;
+
+    let latest_url = format!("{web_base}/releases/latest");
+    let resp = client
+        .get(&latest_url)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|e| format!("Failed to reach GitHub releases page: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Releases page returned HTTP {}", resp.status()));
+    }
+
+    let final_url = resp.url().to_string();
+    let body = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Failed to read release response: {e}"))?;
+
+    let tag_name = serde_json::from_slice::<WebLatestRelease>(&body)
+        .ok()
+        .map(|r| r.tag_name.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .or_else(|| extract_tag_from_release_url(&final_url))
+        .ok_or_else(|| "Could not determine latest release tag from GitHub".to_string())?;
+
+    if !is_newer_version(current_version, &tag_name) {
+        return Ok(None);
+    }
+
+    let latest_version = tag_name
+        .trim()
+        .strip_prefix('v')
+        .or_else(|| tag_name.trim().strip_prefix('V'))
+        .unwrap_or(tag_name.trim())
+        .to_string();
+
+    let download_base = format!("{web_base}/releases/download/{tag_name}");
+    let sums_url = format!("{download_base}/SHA256SUMS.txt");
+    let mut checksums_url = None;
+    let mut assets = Vec::new();
+
+    if let Ok(sums_resp) = client.get(&sums_url).send().await {
+        if sums_resp.status().is_success() {
+            if let Ok(sums_bytes) = sums_resp.bytes().await {
+                if let Ok(sums_text) = std::str::from_utf8(&sums_bytes) {
+                    let parsed = parse_assets_from_sha256sums(sums_text, &download_base);
+                    if !parsed.is_empty() {
+                        checksums_url = Some(sums_url.clone());
+                        assets = parsed;
+                    }
+                }
+            }
+        }
+    }
+
+    let selected = select_platform_asset(&assets, std::env::consts::OS, std::env::consts::ARCH)
+        .cloned()
+        .or_else(|| {
+            canonical_platform_asset_name(
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                &latest_version,
+            )
+            .map(|name| GithubAsset {
+                browser_download_url: format!("{download_base}/{name}"),
+                name,
+                size: 0,
+            })
+        });
+
+    let Some(mut asset) = selected else {
+        return Ok(None);
+    };
+
+    // Confirm asset existence / size via HEAD (non-fatal when SHA256SUMS already listed it).
+    match client.head(&asset.browser_download_url).send().await {
+        Ok(head_resp) if head_resp.status().is_success() => {
+            asset.size = head_resp
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+                .or_else(|| head_resp.content_length())
+                .unwrap_or(0);
+        }
+        Ok(head_resp) if checksums_url.is_none() && !head_resp.status().is_success() => {
+            return Ok(None);
+        }
+        _ => {}
+    }
+
+    let notes_url = format!("{raw_base}/{tag_name}/RELEASE_NOTES.md");
+    let release_notes = match client.get(&notes_url).send().await {
+        Ok(nr) if nr.status().is_success() => nr.text().await.unwrap_or_default(),
+        _ => String::new(),
+    };
+
+    Ok(Some(ReleaseUpdate {
+        current_version: current_version.to_string(),
+        latest_version: latest_version.clone(),
+        tag_name: tag_name.clone(),
+        release_name: format!("Arham Download Manager v{latest_version}"),
+        release_notes,
+        html_url: format!("{web_base}/releases/tag/{tag_name}"),
+        asset_name: asset.name,
+        asset_url: asset.browser_download_url,
+        asset_size: asset.size,
+        checksums_url,
+    }))
 }
 
 /// Checks a GitHub Releases-compatible JSON endpoint for a version newer than `current_version`.
@@ -183,6 +388,12 @@ pub async fn check_for_update_from_url(
         .map_err(|e| format!("Failed to reach update server: {e}"))?;
 
     if !resp.status().is_success() {
+        if matches!(resp.status().as_u16(), 403 | 429) {
+            return Err(format!(
+                "Update server rate-limited the request (HTTP {}). Please try again later.",
+                resp.status().as_u16()
+            ));
+        }
         return Err(format!("Update server returned HTTP {}", resp.status()));
     }
 
@@ -521,6 +732,47 @@ mod tests {
                 .unwrap()
                 .name,
             "arham-download-manager-0.2.0-linux-x64.tar.gz"
+        );
+    }
+
+    #[test]
+    fn extracts_tag_from_release_redirect_url() {
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://github.com/kazishuvo22/arham-download-manager/releases/tag/v0.3.0"
+            )
+            .as_deref(),
+            Some("v0.3.0")
+        );
+        assert_eq!(
+            extract_tag_from_release_url(
+                "https://github.com/kazishuvo22/arham-download-manager/releases/tag/v0.3.0/?ref=check#top"
+            )
+            .as_deref(),
+            Some("v0.3.0")
+        );
+        assert_eq!(
+            extract_tag_from_release_url("https://github.com/kazishuvo22/arham-download-manager"),
+            None
+        );
+    }
+
+    #[test]
+    fn parses_assets_list_from_sha256sums() {
+        let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let txt = format!(
+            "# header\n{digest}  ArhamDownloadManager-0.3.0-Setup.exe\n{digest} *./arham-download-manager-0.3.0-linux-x64.tar.gz\ninvalid line\n"
+        );
+        let assets = parse_assets_from_sha256sums(&txt, "https://example.com/dl/v0.3.0/");
+        assert_eq!(assets.len(), 2);
+        assert_eq!(assets[0].name, "ArhamDownloadManager-0.3.0-Setup.exe");
+        assert_eq!(
+            assets[0].browser_download_url,
+            "https://example.com/dl/v0.3.0/ArhamDownloadManager-0.3.0-Setup.exe"
+        );
+        assert_eq!(
+            assets[1].name,
+            "arham-download-manager-0.3.0-linux-x64.tar.gz"
         );
     }
 }
