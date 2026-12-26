@@ -34,14 +34,33 @@ jobs:
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
             Where-Object { $_.FullName -match 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
           if ($signtool) {
-            foreach ($exe in @("target\release\adm-gui.exe", "target\release\adm.exe", "target\release\adm-native-host.exe")) {
-              & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $exe
+            foreach ($exe in @("target\release\adm-gui.exe", "target\release\adm.exe", "target\release\adm-native-host.exe", "target\release\adm-setup.exe")) {
+              if (Test-Path $exe) {
+                & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $exe
+              }
             }
           }
           Remove-Item $pfx -Force -ErrorAction SilentlyContinue
-      - name: Package portable zip
+      - name: Package portable zip and graphical Setup.exe
         shell: pwsh
         run: ./packaging/windows/package-windows.ps1
+      - name: Optional Authenticode sign Setup.exe
+        if: env.WINDOWS_CERT_PFX_BASE64 != '' && env.WINDOWS_CERT_PASSWORD != ''
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1
+          if ($signtool) {
+            Get-ChildItem "dist\*-Setup.exe" | ForEach-Object {
+              & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+            }
+          }
+          Remove-Item $pfx -Force -ErrorAction SilentlyContinue
       - name: Build MSI (when WiX v4 is available)
         shell: pwsh
         run: |
@@ -60,6 +79,7 @@ jobs:
           name: windows-x64
           path: |
             dist/*.zip
+            dist/*-Setup.exe
             dist/*.msi
           if-no-files-found: error
 

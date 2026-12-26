@@ -15,8 +15,10 @@ A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded
 crates/
   adm-core/         # Multi-threaded HTTP/HLS engine, categories, queue manager & authenticated IPC
   adm-cli/          # Lightweight headless CLI (`adm`) with ANSI segment progress bar
-  adm-gui/          # Pure-native desktop GUI (`adm-gui`, eframe/egui) with tray & live visualizer
+  adm-gui/          # Pure-native desktop GUI (`adm-gui`, eframe/egui) with vector icons, tray & settings
   adm-native-host/  # Ultra-lean WebExtensions Native Messaging host (`adm-native-host`)
+  adm-setup/        # Self-extracting graphical Windows `Setup.exe` installer & uninstaller
+assets/             # Multi-resolution app icon (`adm.ico`, `icon-256.png`)
 browser-extension/  # Zero-dependency Manifest V3 extension (Chrome, Edge, Brave, Firefox)
 ```
 
@@ -54,7 +56,9 @@ target/release/adm-gui.exe
 - **Main Dashboard:** Status filters (`All`, `Active`, `Queued`, `Paused`, `Completed`, `Failed`), File Categories (`Compressed`, `Documents`, `Music`, `Programs`, `Video`, `Other`), live search, and right-click context menu.
 - **IDM-Style Live Inspector:** Proportional multi-segment progress bar (showing dynamic work-stealing splits in real time), auto-scaled real-time throughput graph, per-segment table, and live per-download speed limiting.
 - **Add URL & Batch Import:** Async URL preflight probe (filename, size, `Accept-Ranges` badge) plus multi-line batch URL import.
-- **System Tray, Clipboard Watcher & Browser Settings:** Minimize-to-tray background downloads, opt-in clipboard URL detector, Dark/Light theme, authenticated IPC listener status, and one-click Native Host registration.
+- **Appearance Settings (Persisted):** Tabbed Settings window (`General` / `Appearance` / `Browser`) with live preview for **Theme Mode** (`Dark` / `Light`), **Accent Color** (6 curated swatches + custom RGB picker), **Font Size** (`11–20 px` slider + presets), and **Button Padding** (`X: 6–26 px`, `Y: 3–16 px` sliders + presets), persisted to `gui_settings.json`.
+- **Vector Icons & Embedded Windows Icon:** Crisp painted vector icons across the toolbar, sidebar, table, empty state, and inspector, plus multi-resolution `assets/adm.ico` (16/32/48/256 px) embedded into `adm-gui.exe` and `adm-setup.exe`.
+- **Reliable System Tray:** Immediate OS-callback handlers (`MenuEvent::set_event_handler` / `TrayIconEvent::set_event_handler`) ensure `Quit`, `Show Window`, `Pause All`, and `Resume All` execute reliably even when minimized/hidden in the tray.
 - **Built-in Demo (`Demo 16 MiB`):** Starts an in-process localhost HTTP/1.1 range server so you can watch 8-thread segmentation, pause/resume, and speed graphing immediately.
 
 ### CLI Usage (`adm`)
@@ -87,7 +91,7 @@ All platforms share reproducible, lightweight packaging scripts under `packaging
 
 | Platform | Script / Config | Artifacts |
 | :--- | :--- | :--- |
-| **Windows x64** | `packaging/windows/package-windows.ps1`, `arham-download-manager.wxs` | Portable `.zip` (with `install.ps1`/`uninstall.ps1` for `%LOCALAPPDATA%`, user `PATH`, Start Menu shortcut & native host) + WiX v4 per-user `.msi` |
+| **Windows x64** | `packaging/windows/package-windows.ps1`, `arham-download-manager.wxs`, `arham-download-manager.iss` | Graphical `ArhamDownloadManager-<ver>-Setup.exe` (self-extracting `adm-setup` wizard + uninstaller + Add/Remove Programs entry + shortcuts + user `PATH` + native host), portable `.zip`, and optional WiX v4 `.msi` / Inno Setup `.iss` |
 | **macOS** | `packaging/macos/package-macos.sh`, `Info.plist` | `Arham Download Manager.app` bundle, `.tar.gz`, and `.dmg` (optional `APPLE_SIGNING_IDENTITY` codesign) |
 | **Linux** | `packaging/linux/package-linux.sh`, `arham-download-manager.desktop` | Portable `.tar.gz` (with `install.sh`/`uninstall.sh`), `.deb` (via `dpkg-deb`), and optional `.AppImage` |
 | **Browser Extension** | `packaging/extension/package-extension.py` | Deterministic `extension-chromium.zip` & `extension-firefox.xpi` (`9,110` bytes, identical SHA-256 `48eb7a79...00004`) |
@@ -109,11 +113,12 @@ python packaging/extension/package-extension.py
 | :--- | ---: | :--- | :--- |
 | `target/release/adm-native-host.exe` | `480,256` bytes (**0.46 MiB**) | `ab8fd895...03d1b` | Pure `std` + `serde`, CFG enabled (+3.5 KiB vs pre-CFG) |
 | `target/release/adm.exe` (CLI) | `5,345,280` bytes (**5.10 MiB**) | `f9d7b250...8d9b4` | HTTP/HTTPS/HLS + bundled SQLite + `rustls`, CFG enabled |
-| `target/release/adm-gui.exe` (Desktop GUI) | `8,770,560` bytes (**8.36 MiB**) | `e69b38d4...12f7c` | Pure native `eframe`/`egui` + tray + IPC server, CFG enabled |
-| `dist/arham-download-manager-0.1.0-windows-x64.zip` | `7,356,718` bytes (**7.02 MiB**) | `d573f122...fbb6b` | Complete suite (GUI, CLI, native host, extension, docs, installers) |
+| `target/release/adm-gui.exe` (Desktop GUI) | `8,885,248` bytes (**8.47 MiB**) | `2c783e99...17a8` | Pure native `eframe`/`egui` + vector icons + embedded `.ico` + CFG enabled |
+| `dist/ArhamDownloadManager-0.1.0-Setup.exe` | `11,261,436` bytes (**10.74 MiB**) | `54775e50...7d90` | Graphical SFX installer/uninstaller (`ADMSETP1` overlay), CFG enabled |
+| `dist/arham-download-manager-0.1.0-windows-x64.zip` | `7,413,897` bytes (**7.07 MiB**) | `99089bc7...e0d8` | Complete portable suite (GUI, CLI, native host, extension, docs, scripts) |
 | `dist/arham-download-manager-0.1.0-extension-chromium.zip` / `.xpi` | `9,110` bytes (**8.9 KiB**) | `48eb7a79...00004` | Deterministic Manifest V3 archive, 0 external requests |
 
-- **Quality gates:** `cargo fmt --all -- --check` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean (0 warnings), `cargo test --workspace` **39/39** passing (`24` core unit, `8` HTTP stress, `2` queue, `1` IPC, `1` HLS, `1` GUI unit, `2` native-host protocol).
+- **Quality gates:** `cargo fmt --all -- --check` clean, `cargo clippy --workspace --all-targets -- -D warnings` clean (0 warnings), `cargo test --workspace` **43/43** passing (`24` core unit, `8` HTTP stress, `2` queue, `1` IPC, `1` HLS, `3` GUI unit, `2` native-host protocol, `2` setup bundle unit).
 - **Binary hardening config (`.cargo/config.toml`):** `-C control-flow-guard` on Windows MSVC (`x86_64`/`aarch64`), `-Wl,-z,relro,-z,now` (Full RELRO) on Linux GNU (`x86_64`/`aarch64`). Unix IPC endpoint file (`ipc_endpoint.json`) is restricted to mode `0600`.
 
 ### Benchmark (`adm bench --size-mb 16 -c 8`, CFG-Hardened)
@@ -149,3 +154,8 @@ python packaging/extension/package-extension.py
 - **Phase 2 (Complete):** Pure-native desktop GUI (`adm-gui`, `eframe`/`egui`), multi-download queue & categories, IDM-style live segment visualizer, throughput graph, system tray, clipboard watcher, local demo server, and REA binary audit.
 - **Phase 3 (Complete):** Authenticated local IPC bridge, multi-threaded HLS (`.m3u8`) downloader, ultra-lean Native Messaging host (`adm-native-host`), Manifest V3 browser extension (Chrome/Edge/Brave/Firefox), and REA audits.
 - **Phase 4 (Complete):** Formatting/clippy gates, Unix IPC `0600` permissions, MSVC Control Flow Guard & Linux Full RELRO hardening, cross-platform packaging (`.zip`/WiX `.msi`, `.app`/`.dmg`/`.tar.gz`, `.deb`/`.tar.gz`/`.AppImage`, deterministic `.zip`/`.xpi`), GitHub Actions CI & release workflows with optional signing, and final REA release exposure audit.
+- **Phase 5 (Complete):** Immediate OS-callback system tray `Quit`/`Show` fix, persistent Appearance Settings (font size, accent color, button padding, Dark/Light), redesigned vector-icon UI with embedded `assets/adm.ico`, and native self-extracting Windows `Setup.exe` graphical installer & uninstaller (`adm-setup`).
+  - **REA Audits:**
+    - `adm-gui.exe` resources (`inspect_pe_resources` `ev_dccc2920a4387ee3ebbd7a7703ce87734bd9fa7ff58d081ca41e1345b29048b0`): `4` embedded 32-bit `RT_ICON` entries (16/32/48/256 px), `1` `RT_GROUP_ICON`, `1` `RT_VERSION`, `0` header anomalies.
+    - `adm-gui.exe` hardening (`inspect_binary_hardening` `ev_44c9633762ae310d5143f27318fff1fb12873c64d0004c9ceca8f5212063f550`): ASLR, `high_entropy_va`, DEP/NX, `guard_cf`, `cfg_instrumented` enabled.
+    - `ArhamDownloadManager-0.1.0-Setup.exe` hardening (`ev_cb32e841a8c920193bd5b8f40ad9c00f1c51a11a4af7df6b903183f53c3e23f5`) & overlay (`ev_27582882b9b2f57f7f796109fef4f4f5cc5ff630a032470d8189bbb217f5cd4a`): CFG enabled; clean PE end `3,850,240`, gzip `ADMSETP1` payload overlay `7,411,196` bytes, `0` header anomalies.
