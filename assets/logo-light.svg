@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 104" width="420" height="104" role="img" aria-label="Arham Download Manager">
+  <g transform="translate(8, 2)">
+    <path d="M 43.5 20 H 56.5 L 82 80 H 70.5 L 50 33 L 29.5 80 H 18 Z" fill="#0B0D12"/>
+    <path d="M 42.2 61 L 50 67.8 L 57.8 61 L 61.8 69.8 L 50 80 L 38.2 69.8 Z" fill="#0B0D12"/>
+  </g>
+  <text x="116" y="57" font-family="'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="44" font-weight="700" letter-spacing="-1.2" fill="#0B0D12">Arham</text>
+  <text x="118" y="81" font-family="'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="20" font-weight="400" letter-spacing="0.2" fill="#0B0D12">Download Manager</text>
+</svg>
