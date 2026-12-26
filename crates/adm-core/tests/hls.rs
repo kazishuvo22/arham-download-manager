@@ -136,7 +136,13 @@ hd/playlist.m3u8
     };
 
     let outcome = DownloadEngine::new()
-        .download(&format!("{addr}/master.m3u8"), &dir, cfg, None, ControlHandle::new(0))
+        .download(
+            &format!("{addr}/master.m3u8"),
+            &dir,
+            cfg,
+            None,
+            ControlHandle::new(0),
+        )
         .await
         .unwrap();
 

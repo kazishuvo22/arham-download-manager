@@ -410,7 +410,9 @@ mod tests {
             assert_eq!(loaded.status, DownloadStatus::Paused);
             assert_eq!(loaded_segs, segs);
 
-            store.update_status(&rec.id, DownloadStatus::Completed).unwrap();
+            store
+                .update_status(&rec.id, DownloadStatus::Completed)
+                .unwrap();
             let listed = store.list_downloads().unwrap();
             assert_eq!(listed.len(), 1);
             assert_eq!(listed[0].status, DownloadStatus::Completed);

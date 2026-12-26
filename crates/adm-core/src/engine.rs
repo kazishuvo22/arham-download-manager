@@ -11,12 +11,18 @@ use crate::error::{AdmError, Result};
 use crate::hls::{download_hls, is_hls_url_or_type};
 use crate::probe::{build_header_map, probe_url};
 use crate::scheduler::SegmentCoordinator;
-use crate::state::{default_state_db_path, now_unix_secs, DownloadRecord, DownloadStatus, StateStore};
+use crate::state::{
+    default_state_db_path, now_unix_secs, DownloadRecord, DownloadStatus, StateStore,
+};
 use crate::storage::{finalize, temp_part_path, PositionalWriter};
-use crate::telemetry::{DownloadSnapshot, ProgressTracker, SegmentSnapshot, SegmentState, SpeedMeter};
+use crate::telemetry::{
+    DownloadSnapshot, ProgressTracker, SegmentSnapshot, SegmentState, SpeedMeter,
+};
 use crate::throttle::BandwidthLimiter;
 use crate::verifier::verify_sha256;
-use crate::worker::{check_control, run_range_worker, wait_for_signal_change, ControlSignal, WorkerContext};
+use crate::worker::{
+    check_control, run_range_worker, wait_for_signal_change, ControlSignal, WorkerContext,
+};
 
 /// Cooperative handle allowing a CLI or GUI to pause, cancel, or throttle a live download.
 #[derive(Debug, Clone)]
@@ -210,16 +216,8 @@ impl DownloadEngine {
             .await
         } else {
             let writer = PositionalWriter::create_or_open(&part_path, probe.total_size, false)?;
-            self.run_single_stream(
-                client,
-                record,
-                config,
-                writer,
-                store,
-                progress_tx,
-                control,
-            )
-            .await
+            self.run_single_stream(client, record, config, writer, store, progress_tx, control)
+                .await
         }
     }
 
@@ -273,16 +271,8 @@ impl DownloadEngine {
         } else {
             // Non-rangeable download restarts cleanly from byte 0.
             let writer = PositionalWriter::create_or_open(&part_path, record.total_size, false)?;
-            self.run_single_stream(
-                client,
-                record,
-                config,
-                writer,
-                store,
-                progress_tx,
-                control,
-            )
-            .await
+            self.run_single_stream(client, record, config, writer, store, progress_tx, control)
+                .await
         }
     }
 
@@ -302,10 +292,7 @@ impl DownloadEngine {
         let initial_bytes = coordinator.total_downloaded();
         let progress = ProgressTracker::new(initial_bytes);
         let extra_headers = build_header_map(&config.headers)?;
-        let if_range = record
-            .etag
-            .clone()
-            .or_else(|| record.last_modified.clone());
+        let if_range = record.etag.clone().or_else(|| record.last_modified.clone());
 
         let worker_ctx = WorkerContext {
             client,

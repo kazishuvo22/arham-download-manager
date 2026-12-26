@@ -34,7 +34,11 @@ pub fn show(
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&item.filename).strong().color(pal.accent));
                 let size_text = match item.total_bytes {
-                    Some(t) => format!("{} / {}", format_bytes(item.downloaded_bytes), format_bytes(t)),
+                    Some(t) => format!(
+                        "{} / {}",
+                        format_bytes(item.downloaded_bytes),
+                        format_bytes(t)
+                    ),
                     None => format_bytes(item.downloaded_bytes),
                 };
                 ui.label(RichText::new(size_text).small().color(pal.text_muted));
@@ -79,7 +83,11 @@ pub fn show(
             });
 
             if let Some(ref err) = item.error_message {
-                ui.label(RichText::new(format!("Error: {err}")).small().color(pal.failed_seg));
+                ui.label(
+                    RichText::new(format!("Error: {err}"))
+                        .small()
+                        .color(pal.failed_seg),
+                );
             }
 
             ui.add_space(4.0);
@@ -136,10 +144,7 @@ pub fn show(
                                 .show(ui, |ui| {
                                     for h in ["#", "Range", "Done", "State"] {
                                         ui.label(
-                                            RichText::new(h)
-                                                .small()
-                                                .strong()
-                                                .color(pal.text_muted),
+                                            RichText::new(h).small().strong().color(pal.text_muted),
                                         );
                                     }
                                     ui.end_row();
@@ -165,9 +170,7 @@ pub fn show(
                                             .small(),
                                         );
                                         ui.label(
-                                            RichText::new(seg.state.as_str())
-                                                .small()
-                                                .color(color),
+                                            RichText::new(seg.state.as_str()).small().color(color),
                                         );
                                         ui.end_row();
                                     }
@@ -202,7 +205,8 @@ fn draw_segment_bar(ui: &mut egui::Ui, item: &ManagedDownload, pal: Palette) {
 
     if item.segments.is_empty() {
         let ratio = item.progress_ratio() as f32;
-        let fill_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width() * ratio, rect.height()));
+        let fill_rect =
+            Rect::from_min_size(rect.min, Vec2::new(rect.width() * ratio, rect.height()));
         let color = if item.status == DownloadStatus::Completed {
             pal.completed_seg
         } else {
@@ -220,13 +224,17 @@ fn draw_segment_bar(ui: &mut egui::Ui, item: &ManagedDownload, pal: Palette) {
 
             let color = segment_color(seg.state, pal);
             if fill_x > x0 {
-                let r = Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(fill_x, rect.bottom()));
+                let r =
+                    Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(fill_x, rect.bottom()));
                 painter.rect_filled(r, CornerRadius::ZERO, color);
             }
             // Draw crisp 1px separator between dynamically split segments.
             if seg_end_x < rect.right() - 0.5 {
                 painter.line_segment(
-                    [Pos2::new(seg_end_x, rect.top()), Pos2::new(seg_end_x, rect.bottom())],
+                    [
+                        Pos2::new(seg_end_x, rect.top()),
+                        Pos2::new(seg_end_x, rect.bottom()),
+                    ],
                     Stroke::new(1.0_f32, pal.bar_bg),
                 );
             }
@@ -258,10 +266,7 @@ fn draw_speed_graph(ui: &mut egui::Ui, history: &[f64], height: f32, pal: Palett
     }
 
     if history.len() >= 2 {
-        let peak = history
-            .iter()
-            .copied()
-            .fold(1024.0_f64 * 1024.0, f64::max);
+        let peak = history.iter().copied().fold(1024.0_f64 * 1024.0, f64::max);
         let n = history.len();
         let mut pts = Vec::with_capacity(n);
         for (i, &val) in history.iter().enumerate() {
@@ -272,12 +277,8 @@ fn draw_speed_graph(ui: &mut egui::Ui, history: &[f64], height: f32, pal: Palett
         }
 
         // Translucent fill under line.
-        let fill_color = Color32::from_rgba_unmultiplied(
-            pal.accent.r(),
-            pal.accent.g(),
-            pal.accent.b(),
-            45,
-        );
+        let fill_color =
+            Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 45);
         for w in pts.windows(2) {
             let quad = vec![
                 w[0],
@@ -285,11 +286,7 @@ fn draw_speed_graph(ui: &mut egui::Ui, history: &[f64], height: f32, pal: Palett
                 Pos2::new(w[1].x, rect.bottom()),
                 Pos2::new(w[0].x, rect.bottom()),
             ];
-            painter.add(egui::Shape::convex_polygon(
-                quad,
-                fill_color,
-                Stroke::NONE,
-            ));
+            painter.add(egui::Shape::convex_polygon(quad, fill_color, Stroke::NONE));
         }
         painter.add(egui::Shape::line(pts, Stroke::new(1.8_f32, pal.accent)));
 

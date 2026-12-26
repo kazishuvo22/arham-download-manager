@@ -67,14 +67,38 @@ mod tests {
 
     #[test]
     fn classifies_common_extensions_case_insensitively() {
-        assert_eq!(FileCategory::from_filename("archive.ZIP"), FileCategory::Compressed);
-        assert_eq!(FileCategory::from_filename("backup.tar.gz"), FileCategory::Compressed);
-        assert_eq!(FileCategory::from_filename("report.Pdf"), FileCategory::Documents);
-        assert_eq!(FileCategory::from_filename("track.flac"), FileCategory::Music);
-        assert_eq!(FileCategory::from_filename("setup.exe"), FileCategory::Programs);
-        assert_eq!(FileCategory::from_filename("Arham.AppImage"), FileCategory::Programs);
-        assert_eq!(FileCategory::from_filename("movie.MKV"), FileCategory::Video);
-        assert_eq!(FileCategory::from_filename("unknown.bin"), FileCategory::Other);
+        assert_eq!(
+            FileCategory::from_filename("archive.ZIP"),
+            FileCategory::Compressed
+        );
+        assert_eq!(
+            FileCategory::from_filename("backup.tar.gz"),
+            FileCategory::Compressed
+        );
+        assert_eq!(
+            FileCategory::from_filename("report.Pdf"),
+            FileCategory::Documents
+        );
+        assert_eq!(
+            FileCategory::from_filename("track.flac"),
+            FileCategory::Music
+        );
+        assert_eq!(
+            FileCategory::from_filename("setup.exe"),
+            FileCategory::Programs
+        );
+        assert_eq!(
+            FileCategory::from_filename("Arham.AppImage"),
+            FileCategory::Programs
+        );
+        assert_eq!(
+            FileCategory::from_filename("movie.MKV"),
+            FileCategory::Video
+        );
+        assert_eq!(
+            FileCategory::from_filename("unknown.bin"),
+            FileCategory::Other
+        );
         assert_eq!(FileCategory::from_filename("noext"), FileCategory::Other);
     }
 }

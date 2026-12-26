@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use adm_core::{DownloadConfig, ProbeResult};
@@ -37,7 +37,7 @@ impl AddUrlDialog {
         }
     }
 
-    pub fn open_with_url(&mut self, url: String, default_dir: &PathBuf, default_conn: usize) {
+    pub fn open_with_url(&mut self, url: String, default_dir: &Path, default_conn: usize) {
         self.open = true;
         self.url = url;
         self.dest_dir = default_dir.to_string_lossy().into_owned();
@@ -73,7 +73,7 @@ pub enum AddUrlAction {
     Start {
         url: String,
         output_dir: PathBuf,
-        config: DownloadConfig,
+        config: Box<DownloadConfig>,
     },
 }
 
@@ -175,7 +175,10 @@ pub fn show_add_url(
 
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                if ui.button(RichText::new("Start Download").strong()).clicked() {
+                if ui
+                    .button(RichText::new("Start Download").strong())
+                    .clicked()
+                {
                     let url = dlg.url.trim().to_string();
                     if !url.starts_with("http://") && !url.starts_with("https://") {
                         dlg.error = Some("URL must start with http:// or https://".into());
@@ -192,7 +195,7 @@ pub fn show_add_url(
                                 action = Some(AddUrlAction::Start {
                                     url,
                                     output_dir: PathBuf::from(dlg.dest_dir.trim()),
-                                    config,
+                                    config: Box::new(config),
                                 });
                             }
                             Err(e) => dlg.error = Some(e),
@@ -265,7 +268,9 @@ pub fn show_batch(
                         egui::TextEdit::multiline(&mut dlg.text)
                             .desired_rows(8)
                             .desired_width(f32::INFINITY)
-                            .hint_text("https://example.com/file1.zip\nhttps://example.com/file2.iso"),
+                            .hint_text(
+                                "https://example.com/file1.zip\nhttps://example.com/file2.iso",
+                            ),
                     );
                 });
 

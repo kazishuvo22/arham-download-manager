@@ -117,11 +117,7 @@ pub async fn probe_url(
     probe_via_range_get(client, url, &extra).await
 }
 
-async fn probe_via_range_get(
-    client: &Client,
-    url: &str,
-    extra: &HeaderMap,
-) -> Result<ProbeResult> {
+async fn probe_via_range_get(client: &Client, url: &str, extra: &HeaderMap) -> Result<ProbeResult> {
     let resp = client
         .get(url)
         .header(ACCEPT_ENCODING, "identity")
@@ -229,7 +225,7 @@ pub fn extract_filename(content_disposition: Option<&str>, url: &str) -> String 
     if let Ok(parsed) = Url::parse(url) {
         if let Some(seg) = parsed
             .path_segments()
-            .and_then(|segs| segs.filter(|s| !s.is_empty()).next_back())
+            .and_then(|mut segs| segs.rfind(|s| !s.is_empty()))
         {
             let decoded = percent_decode(seg);
             let cleaned = sanitize_filename(&decoded);
@@ -283,8 +279,8 @@ pub fn sanitize_filename(raw: &str) -> String {
 
     let mut out = String::with_capacity(base.len());
     for ch in base.chars() {
-        let invalid = ch.is_control()
-            || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*');
+        let invalid =
+            ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*');
         if invalid {
             out.push('_');
         } else {
@@ -398,7 +394,10 @@ mod tests {
             extract_filename(None, "https://example.com/files/my%20video.mp4?token=abc"),
             "my video.mp4"
         );
-        assert_eq!(extract_filename(None, "https://example.com/"), "download.bin");
+        assert_eq!(
+            extract_filename(None, "https://example.com/"),
+            "download.bin"
+        );
     }
 
     #[test]

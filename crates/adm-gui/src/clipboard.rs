@@ -3,9 +3,32 @@ use std::time::{Duration, Instant};
 const POLL_INTERVAL: Duration = Duration::from_millis(750);
 
 const DOWNLOAD_EXTENSIONS: &[&str] = &[
-    ".zip", ".7z", ".rar", ".tar", ".gz", ".bz2", ".xz", ".zst", ".iso", ".exe", ".msi", ".dmg",
-    ".pkg", ".deb", ".rpm", ".appimage", ".apk", ".pdf", ".mp4", ".mkv", ".webm", ".mov", ".mp3",
-    ".flac", ".wav", ".bin",
+    ".zip",
+    ".7z",
+    ".rar",
+    ".tar",
+    ".gz",
+    ".bz2",
+    ".xz",
+    ".zst",
+    ".iso",
+    ".exe",
+    ".msi",
+    ".dmg",
+    ".pkg",
+    ".deb",
+    ".rpm",
+    ".appimage",
+    ".apk",
+    ".pdf",
+    ".mp4",
+    ".mkv",
+    ".webm",
+    ".mov",
+    ".mp3",
+    ".flac",
+    ".wav",
+    ".bin",
 ];
 
 /// Opt-in clipboard URL watcher that surfaces newly copied downloadable HTTP/HTTPS links.
@@ -65,7 +88,9 @@ fn is_downloadable_url(candidate: &str) -> bool {
         .next()
         .unwrap_or(candidate)
         .to_ascii_lowercase();
-    DOWNLOAD_EXTENSIONS.iter().any(|ext| path_part.ends_with(ext))
+    DOWNLOAD_EXTENSIONS
+        .iter()
+        .any(|ext| path_part.ends_with(ext))
 }
 
 #[cfg(test)]
@@ -75,8 +100,12 @@ mod tests {
     #[test]
     fn detects_downloadable_urls_only() {
         assert!(is_downloadable_url("https://example.com/archive.zip"));
-        assert!(is_downloadable_url("http://example.com/app.AppImage?token=123"));
-        assert!(is_downloadable_url("https://cdn.example.com/video.MP4#t=10"));
+        assert!(is_downloadable_url(
+            "http://example.com/app.AppImage?token=123"
+        ));
+        assert!(is_downloadable_url(
+            "https://cdn.example.com/video.MP4#t=10"
+        ));
         assert!(!is_downloadable_url("https://example.com/index.html"));
         assert!(!is_downloadable_url("ftp://example.com/file.zip"));
         assert!(!is_downloadable_url("not a url .zip"));

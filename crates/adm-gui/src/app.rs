@@ -194,8 +194,7 @@ impl eframe::App for AdmApp {
             );
         }
         if tb.open_batch_import {
-            self.batch_dialog.dest_dir =
-                self.default_download_dir.to_string_lossy().into_owned();
+            self.batch_dialog.dest_dir = self.default_download_dir.to_string_lossy().into_owned();
             self.batch_dialog.connections = self.manager.default_connections();
             self.batch_dialog.open = true;
         }
@@ -264,9 +263,11 @@ impl eframe::App for AdmApp {
             &all_items,
             &mut self.status_filter,
             &mut self.category_filter,
-            aggregate_speed,
-            active_count,
-            self.clipboard.enabled,
+            sidebar::SidebarStats {
+                aggregate_speed_bps: aggregate_speed,
+                active_count,
+                clipboard_enabled: self.clipboard.enabled,
+            },
             pal,
         );
 
@@ -364,7 +365,7 @@ impl eframe::App for AdmApp {
                     url,
                     output_dir,
                     config,
-                } => match self.manager.enqueue(url, output_dir, Some(config)) {
+                } => match self.manager.enqueue(url, output_dir, Some(*config)) {
                     Ok(id) => {
                         self.selected_id = Some(id);
                         self.add_dialog.open = false;
@@ -389,7 +390,8 @@ impl eframe::App for AdmApp {
             match settings_action {
                 SettingsAction::Save(saved) => {
                     self.default_download_dir = saved.download_dir;
-                    self.manager.set_default_connections(saved.default_connections);
+                    self.manager
+                        .set_default_connections(saved.default_connections);
                     self.manager.set_max_concurrent(saved.max_concurrent);
                     self.manager
                         .set_global_speed_limit(saved.global_speed_limit_bps);

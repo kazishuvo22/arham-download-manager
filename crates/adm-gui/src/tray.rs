@@ -76,18 +76,18 @@ impl TrayController {
             }
         }
 
-        if let Ok(event) = TrayIconEvent::receiver().try_recv() {
-            match event {
-                TrayIconEvent::DoubleClick {
-                    button: MouseButton::Left,
-                    ..
-                }
-                | TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    ..
-                } => return Some(TrayAction::Show),
-                _ => {}
+        if let Ok(
+            TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
             }
+            | TrayIconEvent::Click {
+                button: MouseButton::Left,
+                ..
+            },
+        ) = TrayIconEvent::receiver().try_recv()
+        {
+            return Some(TrayAction::Show);
         }
 
         None

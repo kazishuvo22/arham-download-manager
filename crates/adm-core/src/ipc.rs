@@ -445,6 +445,11 @@ fn write_endpoint_atomic(path: &Path, endpoint: &IpcEndpoint) -> Result<()> {
     let data = serde_json::to_vec_pretty(endpoint)
         .map_err(|e| AdmError::InvalidConfig(format!("failed to serialize endpoint: {e}")))?;
     std::fs::write(&tmp, data)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
     #[cfg(windows)]
     if path.exists() {
         let _ = std::fs::remove_file(path);

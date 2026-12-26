@@ -183,7 +183,7 @@ pub async fn download_hls(
     let text = fetch_text(client, m3u8_url, &extra_headers).await?;
     let media = match parse_m3u8(&text, m3u8_url)? {
         HlsPlaylist::Master(mut variants) => {
-            variants.sort_by(|a, b| b.bandwidth.cmp(&a.bandwidth));
+            variants.sort_by_key(|a| std::cmp::Reverse(a.bandwidth));
             let best = variants.into_iter().next().ok_or_else(|| {
                 AdmError::InvalidConfig("HLS master playlist contains no variants".into())
             })?;
@@ -220,7 +220,8 @@ pub async fn download_hls(
 
     let total_segments = urls.len();
     let urls = Arc::new(urls);
-    let results: Arc<Mutex<Vec<Option<Vec<u8>>>>> = Arc::new(Mutex::new(vec![None; total_segments]));
+    let results: Arc<Mutex<Vec<Option<Vec<u8>>>>> =
+        Arc::new(Mutex::new(vec![None; total_segments]));
     let next_index = Arc::new(AtomicUsize::new(0));
     let downloaded_bytes = Arc::new(AtomicU64::new(0));
     let done_segments = Arc::new(AtomicUsize::new(0));
@@ -432,12 +433,18 @@ mod tests {
 
     #[test]
     fn detects_hls_url_and_mime_type() {
-        assert!(is_hls_url_or_type("https://cdn.example/live/index.m3u8?t=1", None));
+        assert!(is_hls_url_or_type(
+            "https://cdn.example/live/index.m3u8?t=1",
+            None
+        ));
         assert!(is_hls_url_or_type(
             "https://cdn.example/stream",
             Some("application/vnd.apple.mpegurl; charset=utf-8")
         ));
-        assert!(!is_hls_url_or_type("https://cdn.example/video.mp4", Some("video/mp4")));
+        assert!(!is_hls_url_or_type(
+            "https://cdn.example/video.mp4",
+            Some("video/mp4")
+        ));
     }
 
     #[test]
@@ -478,7 +485,10 @@ seg1.ts
             HlsPlaylist::Media(m) => {
                 assert!(m.is_encrypted);
                 assert_eq!(m.target_duration, Some(6.0));
-                assert_eq!(m.init_uri.as_deref(), Some("https://example.com/vod/init.mp4"));
+                assert_eq!(
+                    m.init_uri.as_deref(),
+                    Some("https://example.com/vod/init.mp4")
+                );
                 assert_eq!(
                     m.segments,
                     vec![

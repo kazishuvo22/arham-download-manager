@@ -112,9 +112,8 @@ impl DownloadManager {
                 .unwrap_or_default();
 
             let downloaded: u64 = if status == DownloadStatus::Completed {
-                rec.total_size.unwrap_or_else(|| {
-                    loaded_segs.iter().map(|s| s.downloaded_bytes).sum()
-                })
+                rec.total_size
+                    .unwrap_or_else(|| loaded_segs.iter().map(|s| s.downloaded_bytes).sum())
             } else {
                 loaded_segs.iter().map(|s| s.downloaded_bytes).sum()
             };
@@ -214,7 +213,9 @@ impl DownloadManager {
             cfg.validate()?;
 
             if cfg.speed_limit_bps > 0 {
-                inner.per_item_limits.insert(id.clone(), cfg.speed_limit_bps);
+                inner
+                    .per_item_limits
+                    .insert(id.clone(), cfg.speed_limit_bps);
             }
 
             let temp_path = output_dir.join(format!("{filename}.admpart"));
@@ -622,10 +623,8 @@ impl DownloadManager {
                                 item.downloaded_bytes = outcome.total_bytes;
                                 item.total_bytes = Some(outcome.total_bytes);
                                 item.file_path = outcome.final_path.clone();
-                                if let Some(name) = outcome
-                                    .final_path
-                                    .file_name()
-                                    .and_then(|n| n.to_str())
+                                if let Some(name) =
+                                    outcome.final_path.file_name().and_then(|n| n.to_str())
                                 {
                                     item.filename = name.to_string();
                                     item.category = FileCategory::from_filename(&item.filename);

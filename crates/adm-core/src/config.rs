@@ -145,6 +145,9 @@ mod tests {
             ..Default::default()
         };
         assert!(cfg.validate().is_ok());
-        assert_eq!(cfg.expected_sha256.as_deref(), Some("a".repeat(64).as_str()));
+        assert_eq!(
+            cfg.expected_sha256.as_deref(),
+            Some("a".repeat(64).as_str())
+        );
     }
 }

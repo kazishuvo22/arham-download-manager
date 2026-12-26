@@ -134,7 +134,8 @@ pub async fn run_range_worker(ctx: WorkerContext) -> Result<()> {
 
             loop {
                 if let Some(sig_err) = check_control(&ctx.control_rx) {
-                    let _ = flush_buffer(&seg, &ctx.writer, &ctx.progress, &mut cursor, &mut buffer);
+                    let _ =
+                        flush_buffer(&seg, &ctx.writer, &ctx.progress, &mut cursor, &mut buffer);
                     seg.set_state(SegmentState::Paused);
                     hit_error = Some(sig_err);
                     break;
@@ -222,8 +223,13 @@ pub async fn run_range_worker(ctx: WorkerContext) -> Result<()> {
                     }
                     Err(e) => {
                         // Preserve every complete byte already in memory before retrying.
-                        let _ =
-                            flush_buffer(&seg, &ctx.writer, &ctx.progress, &mut cursor, &mut buffer);
+                        let _ = flush_buffer(
+                            &seg,
+                            &ctx.writer,
+                            &ctx.progress,
+                            &mut cursor,
+                            &mut buffer,
+                        );
                         hit_error = Some(AdmError::Network(e));
                         break;
                     }

@@ -45,7 +45,9 @@ pub fn show(
 
                 let can_resume = matches!(
                     selected_status,
-                    Some(DownloadStatus::Paused | DownloadStatus::Failed | DownloadStatus::Cancelled)
+                    Some(
+                        DownloadStatus::Paused | DownloadStatus::Failed | DownloadStatus::Cancelled
+                    )
                 );
                 let can_pause = matches!(
                     selected_status,

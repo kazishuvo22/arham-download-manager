@@ -132,10 +132,19 @@ pub fn show(
                             }
                         });
 
-                        ui.label(RichText::new(item.category.label()).small().color(pal.text_muted));
+                        ui.label(
+                            RichText::new(item.category.label())
+                                .small()
+                                .color(pal.text_muted),
+                        );
 
                         let (status_label, status_color) = status_badge(item.status, pal);
-                        ui.label(RichText::new(status_label).small().strong().color(status_color));
+                        ui.label(
+                            RichText::new(status_label)
+                                .small()
+                                .strong()
+                                .color(status_color),
+                        );
 
                         let pct = item.progress_ratio() as f32;
                         ui.add(
@@ -146,7 +155,11 @@ pub fn show(
 
                         let size_str = match item.total_bytes {
                             Some(total) => {
-                                format!("{} / {}", format_bytes(item.downloaded_bytes), format_bytes(total))
+                                format!(
+                                    "{} / {}",
+                                    format_bytes(item.downloaded_bytes),
+                                    format_bytes(total)
+                                )
                             }
                             None => format_bytes(item.downloaded_bytes),
                         };

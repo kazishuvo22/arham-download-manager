@@ -7,7 +7,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
 
-async fn start_range_server(payload: Vec<u8>, chunk_delay_ms: u64) -> (String, tokio::task::JoinHandle<()>) {
+async fn start_range_server(
+    payload: Vec<u8>,
+    chunk_delay_ms: u64,
+) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
     let data = Arc::new(payload);
@@ -27,13 +30,18 @@ async fn start_range_server(payload: Vec<u8>, chunk_delay_ms: u64) -> (String, t
     (addr, handle)
 }
 
-async fn serve(mut stream: TcpStream, data: Arc<Vec<u8>>, chunk_delay_ms: u64) -> std::io::Result<()> {
+async fn serve(
+    mut stream: TcpStream,
+    data: Arc<Vec<u8>>,
+    chunk_delay_ms: u64,
+) -> std::io::Result<()> {
     let total = data.len();
     loop {
         let mut buf = Vec::with_capacity(1024);
         let mut tmp = [0u8; 512];
         loop {
-            let n = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut tmp)).await {
+            let n = match tokio::time::timeout(Duration::from_secs(5), stream.read(&mut tmp)).await
+            {
                 Ok(Ok(0)) | Err(_) => return Ok(()),
                 Ok(Ok(n)) => n,
                 Ok(Err(e)) => return Err(e),
@@ -45,7 +53,10 @@ async fn serve(mut stream: TcpStream, data: Arc<Vec<u8>>, chunk_delay_ms: u64) -
         }
         let text = String::from_utf8_lossy(&buf);
         let mut lines = text.lines();
-        let method = lines.next().and_then(|l| l.split_whitespace().next()).unwrap_or("");
+        let method = lines
+            .next()
+            .and_then(|l| l.split_whitespace().next())
+            .unwrap_or("");
         if method == "HEAD" {
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nAccept-Ranges: bytes\r\nETag: \"q1\"\r\nConnection: keep-alive\r\n\r\n"
@@ -61,14 +72,19 @@ async fn serve(mut stream: TcpStream, data: Arc<Vec<u8>>, chunk_delay_ms: u64) -
                 }
             }
         }
-        let (s, e, partial) = if let Some(spec) = range.as_deref().and_then(|r| r.strip_prefix("bytes=")) {
-            let (a, b) = spec.split_once('-').unwrap_or(("0", ""));
-            let s = a.trim().parse::<usize>().unwrap_or(0);
-            let e = b.trim().parse::<usize>().unwrap_or(total.saturating_sub(1)).min(total.saturating_sub(1));
-            (s, e, true)
-        } else {
-            (0, total.saturating_sub(1), false)
-        };
+        let (s, e, partial) =
+            if let Some(spec) = range.as_deref().and_then(|r| r.strip_prefix("bytes=")) {
+                let (a, b) = spec.split_once('-').unwrap_or(("0", ""));
+                let s = a.trim().parse::<usize>().unwrap_or(0);
+                let e = b
+                    .trim()
+                    .parse::<usize>()
+                    .unwrap_or(total.saturating_sub(1))
+                    .min(total.saturating_sub(1));
+                (s, e, true)
+            } else {
+                (0, total.saturating_sub(1), false)
+            };
         let slice = &data[s..=e];
         let hdr = if partial {
             format!(
@@ -94,7 +110,10 @@ async fn serve(mut stream: TcpStream, data: Arc<Vec<u8>>, chunk_delay_ms: u64) -
 }
 
 fn unique_dir(tag: &str) -> PathBuf {
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
     let d = std::env::temp_dir().join(format!("adm_queue_{tag}_{nanos}"));
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -139,12 +158,24 @@ async fn queue_manager_respects_concurrency_and_completes_batch() {
     }
     assert!(all_done, "expected all 4 queued downloads to complete");
 
-    assert_eq!(mgr.get_item(&ids[0]).unwrap().category, FileCategory::Compressed);
-    assert_eq!(mgr.get_item(&ids[1]).unwrap().category, FileCategory::Documents);
+    assert_eq!(
+        mgr.get_item(&ids[0]).unwrap().category,
+        FileCategory::Compressed
+    );
+    assert_eq!(
+        mgr.get_item(&ids[1]).unwrap().category,
+        FileCategory::Documents
+    );
     assert_eq!(mgr.get_item(&ids[2]).unwrap().category, FileCategory::Video);
-    assert_eq!(mgr.get_item(&ids[3]).unwrap().category, FileCategory::Programs);
+    assert_eq!(
+        mgr.get_item(&ids[3]).unwrap().category,
+        FileCategory::Programs
+    );
     for name in ["one.zip", "two.pdf", "three.mp4", "four.exe"] {
-        assert_eq!(std::fs::metadata(dir.join(name)).unwrap().len(), 1024 * 1024);
+        assert_eq!(
+            std::fs::metadata(dir.join(name)).unwrap().len(),
+            1024 * 1024
+        );
     }
 
     srv.abort();
@@ -194,7 +225,10 @@ async fn queue_manager_pause_and_resume() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(completed, "expected resumed download to complete");
-    assert_eq!(std::fs::metadata(dir.join("slow.bin")).unwrap().len(), 1024 * 1024);
+    assert_eq!(
+        std::fs::metadata(dir.join("slow.bin")).unwrap().len(),
+        1024 * 1024
+    );
 
     srv.abort();
     let _ = std::fs::remove_dir_all(&dir);

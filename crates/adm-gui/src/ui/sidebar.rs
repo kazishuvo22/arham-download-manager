@@ -5,16 +5,23 @@ use crate::app::StatusFilter;
 use crate::theme::Palette;
 use crate::ui::format::format_speed;
 
+pub struct SidebarStats {
+    pub aggregate_speed_bps: f64,
+    pub active_count: usize,
+    pub clipboard_enabled: bool,
+}
+
 pub fn show(
     ctx: &egui::Context,
     items: &[ManagedDownload],
     status_filter: &mut StatusFilter,
     category_filter: &mut FileCategory,
-    aggregate_speed_bps: f64,
-    active_count: usize,
-    clipboard_enabled: bool,
+    stats: SidebarStats,
     pal: Palette,
 ) {
+    let aggregate_speed_bps = stats.aggregate_speed_bps;
+    let active_count = stats.active_count;
+    let clipboard_enabled = stats.clipboard_enabled;
     egui::SidePanel::left("adm_sidebar")
         .resizable(false)
         .exact_width(196.0)

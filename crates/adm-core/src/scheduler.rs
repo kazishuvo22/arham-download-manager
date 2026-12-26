@@ -54,7 +54,10 @@ impl ActiveSegment {
     /// Returns `(clamped_len, reached_end)`. Calling this before `write_all_at` guarantees
     /// a stealing worker cannot claim bytes that are already in flight to disk.
     pub fn reserve_flush(&self, offset: u64, requested_len: usize) -> (usize, bool) {
-        let mut b = self.boundary.lock().expect("segment boundary mutex poisoned");
+        let mut b = self
+            .boundary
+            .lock()
+            .expect("segment boundary mutex poisoned");
         let end_exclusive = b.end.saturating_add(1);
         if offset >= end_exclusive {
             return (0, true);
@@ -170,7 +173,10 @@ impl SegmentCoordinator {
 
         for rec in saved {
             max_id = max_id.max(rec.segment_id.saturating_add(1));
-            let expected_len = rec.end_byte.saturating_sub(rec.start_byte).saturating_add(1);
+            let expected_len = rec
+                .end_byte
+                .saturating_sub(rec.start_byte)
+                .saturating_add(1);
             let done = rec.downloaded_bytes >= expected_len;
             let state = if done {
                 SegmentState::Completed
@@ -223,10 +229,16 @@ impl SegmentCoordinator {
         let mut best: Option<(usize, u64)> = None; // (index, remaining_bytes)
 
         for (idx, seg) in inner.segments.iter().enumerate() {
-            if !matches!(seg.get_state(), SegmentState::Active | SegmentState::Retrying) {
+            if !matches!(
+                seg.get_state(),
+                SegmentState::Active | SegmentState::Retrying
+            ) {
                 continue;
             }
-            let b = seg.boundary.lock().expect("segment boundary mutex poisoned");
+            let b = seg
+                .boundary
+                .lock()
+                .expect("segment boundary mutex poisoned");
             let end_exclusive = b.end.saturating_add(1);
             let rem = end_exclusive.saturating_sub(b.safe_cursor);
             drop(b);
@@ -240,7 +252,10 @@ impl SegmentCoordinator {
         let victim = Arc::clone(&inner.segments[victim_idx]);
 
         let stolen_range = {
-            let mut b = victim.boundary.lock().expect("segment boundary mutex poisoned");
+            let mut b = victim
+                .boundary
+                .lock()
+                .expect("segment boundary mutex poisoned");
             let end_exclusive = b.end.saturating_add(1);
             let rem = end_exclusive.saturating_sub(b.safe_cursor);
             if rem < min_steal {

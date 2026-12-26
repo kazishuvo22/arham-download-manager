@@ -113,21 +113,19 @@ async fn serve_demo_conn(mut stream: TcpStream, payload: Arc<Vec<u8>>) -> io::Re
             }
         }
 
-        let (start, end, partial) = if let Some(spec) = range_hdr
-            .as_deref()
-            .and_then(|r| r.strip_prefix("bytes="))
-        {
-            let (s, e) = spec.split_once('-').unwrap_or(("0", ""));
-            let s = s.trim().parse::<usize>().unwrap_or(0);
-            let e = e
-                .trim()
-                .parse::<usize>()
-                .unwrap_or(total.saturating_sub(1))
-                .min(total.saturating_sub(1));
-            (s, e, true)
-        } else {
-            (0, total.saturating_sub(1), false)
-        };
+        let (start, end, partial) =
+            if let Some(spec) = range_hdr.as_deref().and_then(|r| r.strip_prefix("bytes=")) {
+                let (s, e) = spec.split_once('-').unwrap_or(("0", ""));
+                let s = s.trim().parse::<usize>().unwrap_or(0);
+                let e = e
+                    .trim()
+                    .parse::<usize>()
+                    .unwrap_or(total.saturating_sub(1))
+                    .min(total.saturating_sub(1));
+                (s, e, true)
+            } else {
+                (0, total.saturating_sub(1), false)
+            };
 
         let slice = &payload[start..=end];
         let hdr = if partial {
@@ -144,7 +142,8 @@ async fn serve_demo_conn(mut stream: TcpStream, payload: Arc<Vec<u8>>) -> io::Re
         stream.write_all(hdr.as_bytes()).await?;
 
         let chunk_sz = 64 * 1024;
-        let delay = Duration::from_secs_f64((chunk_sz as f64) / (PER_CONN_CAP_MBPS * 1024.0 * 1024.0));
+        let delay =
+            Duration::from_secs_f64((chunk_sz as f64) / (PER_CONN_CAP_MBPS * 1024.0 * 1024.0));
         for chunk in slice.chunks(chunk_sz) {
             tokio::time::sleep(delay).await;
             if stream.write_all(chunk).await.is_err() {

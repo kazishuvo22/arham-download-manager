@@ -174,10 +174,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
         let range_hdr = headers.get("range").cloned();
         let if_range = headers.get("if-range").cloned();
 
-        let if_range_mismatch = if_range
-            .as_deref()
-            .map(|ir| ir != etag)
-            .unwrap_or(false);
+        let if_range_mismatch = if_range.as_deref().map(|ir| ir != etag).unwrap_or(false);
 
         let (start, end, is_partial) = if state.behavior.support_ranges && !if_range_mismatch {
             if let Some(ref rh) = range_hdr {
@@ -216,9 +213,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
 
         let should_drop = slice.len() > 16 * 1024
             && state.dropped_streams.load(Ordering::Relaxed) < state.behavior.drop_first_n_streams
-            && state
-                .dropped_streams
-                .fetch_add(1, Ordering::Relaxed)
+            && state.dropped_streams.fetch_add(1, Ordering::Relaxed)
                 < state.behavior.drop_first_n_streams;
 
         let is_slow_first = state.behavior.slow_first_range && req_num == 0 && slice.len() > 1;
@@ -240,7 +235,9 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<ServerState>) -> st
                 return Ok(());
             }
             sent_in_req += chunk.len();
-            state.bytes_sent.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            state
+                .bytes_sent
+                .fetch_add(chunk.len() as u64, Ordering::Relaxed);
 
             if should_drop && sent_in_req >= slice.len() / 3 {
                 // Abruptly drop TCP socket mid-segment to test partial flush + retry.
@@ -313,7 +310,13 @@ async fn test_multithread_segmented_download_sha256() {
     };
 
     let outcome = DownloadEngine::new()
-        .download(&srv.url("/file.bin"), &out, cfg, None, ControlHandle::new(0))
+        .download(
+            &srv.url("/file.bin"),
+            &out,
+            cfg,
+            None,
+            ControlHandle::new(0),
+        )
         .await
         .unwrap();
 
@@ -350,7 +353,13 @@ async fn test_dynamic_work_stealing_slow_worker() {
     };
 
     let outcome = DownloadEngine::new()
-        .download(&srv.url("/steal.bin"), &out, cfg, None, ControlHandle::new(0))
+        .download(
+            &srv.url("/steal.bin"),
+            &out,
+            cfg,
+            None,
+            ControlHandle::new(0),
+        )
         .await
         .unwrap();
 
@@ -504,7 +513,13 @@ async fn test_single_stream_fallback_without_ranges() {
     };
 
     let outcome = DownloadEngine::new()
-        .download(&srv.url("/single.bin"), &out, cfg, None, ControlHandle::new(0))
+        .download(
+            &srv.url("/single.bin"),
+            &out,
+            cfg,
+            None,
+            ControlHandle::new(0),
+        )
         .await
         .unwrap();
 
@@ -541,7 +556,13 @@ async fn test_transient_disconnect_and_retry() {
     };
 
     let outcome = DownloadEngine::new()
-        .download(&srv.url("/retry.bin"), &out, cfg, None, ControlHandle::new(0))
+        .download(
+            &srv.url("/retry.bin"),
+            &out,
+            cfg,
+            None,
+            ControlHandle::new(0),
+        )
         .await
         .unwrap();
 
@@ -575,7 +596,13 @@ async fn test_head_blocked_fallback_and_content_disposition() {
     };
 
     let outcome = DownloadEngine::new()
-        .download(&srv.url("/download?id=42"), &dir, cfg, None, ControlHandle::new(0))
+        .download(
+            &srv.url("/download?id=42"),
+            &dir,
+            cfg,
+            None,
+            ControlHandle::new(0),
+        )
         .await
         .unwrap();
 

@@ -237,10 +237,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 println!("No downloads recorded yet.");
                 return Ok(());
             }
-            println!(
-                "{:<22} {:<10} {:<12} {}",
-                "ID", "STATUS", "SIZE", "FILE"
-            );
+            println!("{:<22} {:<10} {:<12} FILE", "ID", "STATUS", "SIZE");
             for r in records {
                 let size_str = r
                     .total_size
@@ -321,7 +318,12 @@ async fn resolve_paused_id(
         .map(Path::to_path_buf)
         .unwrap_or_else(default_state_db_path);
     let store = StateStore::open(&db_path).ok()?;
-    store.list_downloads().ok()?.into_iter().next().map(|r| r.id)
+    store
+        .list_downloads()
+        .ok()?
+        .into_iter()
+        .next()
+        .map(|r| r.id)
 }
 
 async fn render_progress(
@@ -368,8 +370,8 @@ fn render_segment_bar(snap: &DownloadSnapshot, width: usize) -> String {
     let mut cells = vec!['.'; width];
     for seg in &snap.segments {
         let start_col = ((seg.start as f64 / total as f64) * width as f64) as usize;
-        let end_col = (((seg.end.saturating_add(1)) as f64 / total as f64) * width as f64)
-            .ceil() as usize;
+        let end_col =
+            (((seg.end.saturating_add(1)) as f64 / total as f64) * width as f64).ceil() as usize;
         let filled_len = seg.downloaded.min(seg.total_len());
         let done_end = (((seg.start.saturating_add(filled_len)) as f64 / total as f64)
             * width as f64)
@@ -409,20 +411,25 @@ fn parse_rate_opt(raw: Option<&str>) -> Result<u64, AdmError> {
         return Ok(0);
     };
     let lower = s.to_ascii_lowercase();
-    let (num_str, mult) = if let Some(n) = lower.strip_suffix("mb").or_else(|| lower.strip_suffix('m')) {
-        (n, 1024u64 * 1024)
-    } else if let Some(n) = lower.strip_suffix("kb").or_else(|| lower.strip_suffix('k')) {
-        (n, 1024u64)
-    } else if let Some(n) = lower.strip_suffix("gb").or_else(|| lower.strip_suffix('g')) {
-        (n, 1024u64 * 1024 * 1024)
-    } else {
-        (lower.as_str(), 1u64)
-    };
+    let (num_str, mult) =
+        if let Some(n) = lower.strip_suffix("mb").or_else(|| lower.strip_suffix('m')) {
+            (n, 1024u64 * 1024)
+        } else if let Some(n) = lower.strip_suffix("kb").or_else(|| lower.strip_suffix('k')) {
+            (n, 1024u64)
+        } else if let Some(n) = lower.strip_suffix("gb").or_else(|| lower.strip_suffix('g')) {
+            (n, 1024u64 * 1024 * 1024)
+        } else {
+            (lower.as_str(), 1u64)
+        };
     let val: f64 = num_str.trim().parse().map_err(|_| {
-        AdmError::InvalidConfig(format!("invalid speed limit '{s}' (examples: 5M, 500K, 1048576)"))
+        AdmError::InvalidConfig(format!(
+            "invalid speed limit '{s}' (examples: 5M, 500K, 1048576)"
+        ))
     })?;
     if val < 0.0 {
-        return Err(AdmError::InvalidConfig("speed limit cannot be negative".into()));
+        return Err(AdmError::InvalidConfig(
+            "speed limit cannot be negative".into(),
+        ));
     }
     Ok((val * mult as f64) as u64)
 }
