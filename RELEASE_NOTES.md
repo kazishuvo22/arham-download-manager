@@ -41,7 +41,7 @@ A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded
 ## Verification
 
 - Verify downloaded artifacts against `SHA256SUMS.txt` attached to this release.
-- Automated verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), **81/81** Rust workspace tests passing, and **7/7** Edge publisher tests passing.
+- Automated verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), **82/82** Rust workspace tests passing, and **7/7** Edge publisher tests passing.
 
 ## License & Author
 
