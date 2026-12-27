@@ -34,6 +34,8 @@ struct SetupApp {
     start_menu_shortcut: bool,
     add_to_path: bool,
     register_native_host: bool,
+    auto_start: bool,
+    remove_user_data: bool,
     launch_after: bool,
     running_services: Vec<RunningService>,
     status_label: String,
@@ -50,6 +52,11 @@ impl SetupApp {
     ) -> Self {
         apply_setup_theme(&cc.egui_ctx);
         let dir = custom_dir.unwrap_or_else(default_install_dir);
+        let auto_start = if dir.join("adm-gui.exe").exists() {
+            ops::is_windows_autostart_enabled()
+        } else {
+            true
+        };
         Self {
             uninstall_mode,
             page: if uninstall_mode {
@@ -62,6 +69,8 @@ impl SetupApp {
             start_menu_shortcut: true,
             add_to_path: true,
             register_native_host: true,
+            auto_start,
+            remove_user_data: false,
             launch_after: true,
             running_services: Vec::new(),
             status_label: if uninstall_mode {
@@ -102,6 +111,7 @@ impl SetupApp {
             create_start_menu_shortcut: self.start_menu_shortcut,
             add_to_path: self.add_to_path,
             register_native_host: self.register_native_host,
+            auto_start: Some(self.auto_start),
             stop_running_services: stop_services,
         };
         let exe_path = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("adm-setup.exe"));
@@ -115,12 +125,13 @@ impl SetupApp {
 
     fn start_uninstall(&mut self, stop_services: bool) {
         let dir = PathBuf::from(self.install_dir.trim());
+        let remove_user_data = self.remove_user_data;
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         self.page = WizardPage::Working;
         self.progress = 0.05;
         self.status_label = "Starting uninstallation...".into();
-        std::thread::spawn(move || uninstall_all(dir, stop_services, tx));
+        std::thread::spawn(move || uninstall_all(dir, stop_services, remove_user_data, tx));
     }
 }
 
@@ -387,6 +398,11 @@ impl eframe::App for SetupApp {
                                 RichText::new("Install & register browser extension (Chrome, Edge, Brave, Firefox)")
                                     .color(Color32::from_rgb(241, 245, 249)),
                             );
+                            ui.checkbox(
+                                &mut self.auto_start,
+                                RichText::new("Start Arham Download Manager when Windows starts")
+                                    .color(Color32::from_rgb(241, 245, 249)),
+                            );
                         });
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
@@ -413,7 +429,39 @@ impl eframe::App for SetupApp {
                     ui.label(
                         RichText::new(format!("Install folder: {}", self.install_dir)).color(muted),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(12.0);
+                    egui::Frame::NONE
+                        .fill(card)
+                        .stroke(Stroke::new(1.0_f32, border))
+                        .corner_radius(10)
+                        .inner_margin(14.0)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.checkbox(
+                                &mut self.remove_user_data,
+                                RichText::new("Also delete user data (settings and download history)")
+                                    .color(Color32::from_rgb(241, 245, 249)),
+                            );
+                            ui.add_space(4.0);
+                            if self.remove_user_data {
+                                ui.label(
+                                    RichText::new(
+                                        "Checked: your settings and download history will be permanently deleted.",
+                                    )
+                                    .small()
+                                    .color(Color32::from_rgb(244, 63, 94)),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new(
+                                        "Unchecked: your settings and download history will be kept.",
+                                    )
+                                    .small()
+                                    .color(accent),
+                                );
+                            }
+                        });
+                    ui.add_space(10.0);
                     ui.label(
                         RichText::new("Your downloaded files will NOT be deleted.").color(accent),
                     );
@@ -775,6 +823,7 @@ fn main() -> eframe::Result<()> {
         .find(|w| w[0] == "--dir")
         .map(|w| PathBuf::from(&w[1]));
     let silent = args.iter().any(|a| a == "--silent");
+    let remove_user_data = args.iter().any(|a| a == "--remove-user-data");
     let relaunch = args.iter().any(|a| a == "--relaunch");
     let wait_pid = args
         .windows(2)
@@ -788,7 +837,7 @@ fn main() -> eframe::Result<()> {
         }
         let (tx, rx) = mpsc::channel();
         if uninstall_mode {
-            uninstall_all(dir.clone(), true, tx);
+            uninstall_all(dir.clone(), true, remove_user_data, tx);
         } else {
             let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("adm-setup.exe"));
             let opts = InstallOptions {
@@ -797,6 +846,7 @@ fn main() -> eframe::Result<()> {
                 create_start_menu_shortcut: false,
                 add_to_path: false,
                 register_native_host: false,
+                auto_start: None,
                 stop_running_services: true,
             };
             install_all(opts, exe, tx);
@@ -825,7 +875,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
-            .with_inner_size([560.0, 420.0])
+            .with_inner_size([560.0, 455.0])
             .with_resizable(false)
             .with_maximize_button(false)
             .with_icon(Arc::new(egui::IconData {

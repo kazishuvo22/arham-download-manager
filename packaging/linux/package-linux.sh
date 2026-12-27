@@ -93,8 +93,17 @@ rm -f "${HOME}/.local/share/applications/arham-download-manager.desktop"
 rm -f "${HOME}/.local/share/icons/hicolor/128x128/apps/arham-download-manager.png"
 rm -f "${HOME}/.local/share/icons/hicolor/256x256/apps/arham-download-manager.png"
 rm -f "${HOME}/.local/share/icons/hicolor/scalable/apps/arham-download-manager.svg"
+rm -f "${XDG_CONFIG_HOME:-${HOME}/.config}/autostart/arham-download-manager.desktop"
 rm -rf "${HOME}/.local/share/arham-download-manager/browser-extension"
-echo "Uninstalled Arham Download Manager."
+DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/arham-download-manager"
+if [[ "${1:-}" == "--remove-user-data" ]]; then
+  rm -f "${DATA_DIR}/state.db" "${DATA_DIR}/state.db-wal" "${DATA_DIR}/state.db-shm" "${DATA_DIR}/gui_settings.json" "${DATA_DIR}/ipc_endpoint.json"
+  rmdir "${DATA_DIR}" 2>/dev/null || true
+  echo "Uninstalled Arham Download Manager and removed user data."
+else
+  rm -f "${DATA_DIR}/ipc_endpoint.json"
+  echo "Uninstalled Arham Download Manager. User data in ${DATA_DIR} was kept."
+fi
 EOF
 chmod +x "${STAGE_DIR}/uninstall.sh"
 

@@ -30,6 +30,7 @@ pub struct InstallOptions {
     pub create_start_menu_shortcut: bool,
     pub add_to_path: bool,
     pub register_native_host: bool,
+    pub auto_start: Option<bool>,
     pub stop_running_services: bool,
 }
 
@@ -210,6 +211,123 @@ pub fn default_install_dir() -> PathBuf {
     PathBuf::from("ArhamDownloadManager")
 }
 
+/// Returns the default OS user data directory storing `state.db` and `gui_settings.json`.
+pub fn default_user_data_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        return PathBuf::from(local).join("ArhamDownloadManager");
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("ArhamDownloadManager");
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            return PathBuf::from(xdg).join("arham-download-manager");
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("arham-download-manager");
+        }
+    }
+    PathBuf::from("ArhamDownloadManager")
+}
+
+const USER_DATA_FILES: &[&str] = &[
+    "state.db",
+    "state.db-wal",
+    "state.db-shm",
+    "gui_settings.json",
+    "ipc_endpoint.json",
+];
+
+/// Deletes only persisted Arham Download Manager user data files inside `dir`.
+pub fn remove_user_data_files(dir: &Path) {
+    for name in USER_DATA_FILES {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
+/// Builds a safe deferred `cmd /C` cleanup command for `uninstall.exe` that never
+/// uses recursive `rmdir /S`, ensuring user data files are never accidentally wiped.
+pub fn build_deferred_cleanup_command(
+    install_dir: &Path,
+    user_data_dir: &Path,
+    remove_user_data: bool,
+) -> String {
+    let install_str = install_dir.to_string_lossy().replace('"', "");
+    let uninst_str = install_dir
+        .join("uninstall.exe")
+        .to_string_lossy()
+        .replace('"', "");
+    let mut cmd =
+        format!("ping 127.0.0.1 -n 2 >NUL & del /F /Q \"{uninst_str}\" & rmdir \"{install_str}\"");
+    if remove_user_data && user_data_dir != install_dir {
+        let data_str = user_data_dir.to_string_lossy().replace('"', "");
+        cmd.push_str(&format!(" & rmdir \"{data_str}\""));
+    }
+    cmd
+}
+
+/// Checks whether Arham Download Manager is currently registered to auto-start on Windows login.
+pub fn is_windows_autostart_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        Command::new("reg")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "ArhamDownloadManager",
+            ])
+            .output()
+            .is_ok_and(|out| out.status.success())
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[cfg(windows)]
+fn set_windows_autostart(gui_exe: &Path, enabled: bool) {
+    if enabled {
+        let cmd = format!("\"{}\" --autostart", gui_exe.display());
+        let _ = Command::new("reg")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "add",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "ArhamDownloadManager",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &cmd,
+                "/f",
+            ])
+            .status();
+    } else {
+        let _ = Command::new("reg")
+            .creation_flags(CREATE_NO_WINDOW)
+            .args([
+                "delete",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "ArhamDownloadManager",
+                "/f",
+            ])
+            .status();
+    }
+}
+
 /// Waits up to `timeout_ms` for a running process to exit so locked executables can be replaced.
 pub fn wait_for_pid_exit(pid: u32, timeout_ms: u32) {
     #[cfg(windows)]
@@ -331,6 +449,18 @@ pub fn install_all(opts: InstallOptions, exe_path: PathBuf, tx: Sender<ProgressM
         });
         register_uninstall_entry(&opts.install_dir, &gui_exe, &uninst_path, total_bytes);
 
+        if let Some(enable) = opts.auto_start {
+            let _ = tx.send(ProgressMsg::Status {
+                label: if enable {
+                    "Enabling start with Windows...".into()
+                } else {
+                    "Disabling start with Windows...".into()
+                },
+                fraction: 0.95,
+            });
+            set_windows_autostart(&gui_exe, enable);
+        }
+
         if opts.register_native_host {
             let _ = tx.send(ProgressMsg::Status {
                 label: "Registering browser extension & native host...".into(),
@@ -364,7 +494,12 @@ pub fn install_all(opts: InstallOptions, exe_path: PathBuf, tx: Sender<ProgressM
     }
 }
 
-pub fn uninstall_all(install_dir: PathBuf, stop_services: bool, tx: Sender<ProgressMsg>) {
+pub fn uninstall_all(
+    install_dir: PathBuf,
+    stop_services: bool,
+    remove_user_data: bool,
+    tx: Sender<ProgressMsg>,
+) {
     #[cfg(windows)]
     {
         if stop_services {
@@ -379,8 +514,14 @@ pub fn uninstall_all(install_dir: PathBuf, stop_services: bool, tx: Sender<Progr
         }
 
         let _ = tx.send(ProgressMsg::Status {
+            label: "Removing startup registration...".into(),
+            fraction: 0.16,
+        });
+        set_windows_autostart(&install_dir.join("adm-gui.exe"), false);
+
+        let _ = tx.send(ProgressMsg::Status {
             label: "Removing browser native host registration...".into(),
-            fraction: 0.20,
+            fraction: 0.25,
         });
         let host = install_dir.join("adm-native-host.exe");
         if host.exists() {
@@ -433,7 +574,7 @@ pub fn uninstall_all(install_dir: PathBuf, stop_services: bool, tx: Sender<Progr
 
         let _ = tx.send(ProgressMsg::Status {
             label: "Removing application files...".into(),
-            fraction: 0.90,
+            fraction: 0.88,
         });
         for name in [
             "adm-gui.exe",
@@ -447,24 +588,42 @@ pub fn uninstall_all(install_dir: PathBuf, stop_services: bool, tx: Sender<Progr
         }
         let _ = std::fs::remove_dir_all(install_dir.join("browser-extension"));
 
-        // Deferred self-removal of uninstall.exe and the empty install directory.
-        let dir_str = install_dir.to_string_lossy().replace('"', "");
+        let user_data_dir = default_user_data_dir();
+        let _ = std::fs::remove_file(user_data_dir.join("ipc_endpoint.json"));
+        let _ = std::fs::remove_file(install_dir.join("ipc_endpoint.json"));
+
+        if remove_user_data {
+            let _ = tx.send(ProgressMsg::Status {
+                label: "Removing user settings and download history...".into(),
+                fraction: 0.95,
+            });
+            remove_user_data_files(&user_data_dir);
+            if user_data_dir != install_dir {
+                remove_user_data_files(&install_dir);
+            }
+        }
+
+        // Deferred self-removal of uninstall.exe and empty directories (never recursive).
+        let cleanup_cmd =
+            build_deferred_cleanup_command(&install_dir, &user_data_dir, remove_user_data);
         let _ = Command::new("cmd")
             .creation_flags(CREATE_NO_WINDOW)
-            .args([
-                "/C",
-                &format!("ping 127.0.0.1 -n 2 >NUL & rmdir /S /Q \"{dir_str}\""),
-            ])
+            .args(["/C", &cleanup_cmd])
             .spawn();
 
+        let done_msg = if remove_user_data {
+            "Arham Download Manager and user data have been removed."
+        } else {
+            "Arham Download Manager has been uninstalled. Your user data was kept."
+        };
         let _ = tx.send(ProgressMsg::Done {
-            message: "Arham Download Manager has been uninstalled.".into(),
+            message: done_msg.into(),
         });
     }
 
     #[cfg(not(windows))]
     {
-        let _ = (install_dir, stop_services);
+        let _ = (install_dir, stop_services, remove_user_data);
         let _ = tx.send(ProgressMsg::Error(
             "Graphical uninstaller is supported on Windows.".into(),
         ));
@@ -613,5 +772,59 @@ mod tests {
         let self_pid = std::process::id();
         let services = detect_running_services();
         assert!(services.iter().all(|s| s.pid != self_pid));
+    }
+
+    #[test]
+    fn remove_user_data_files_only_deletes_app_data_files() {
+        let dir =
+            std::env::temp_dir().join(format!("adm_setup_user_data_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        for name in [
+            "state.db",
+            "state.db-wal",
+            "state.db-shm",
+            "gui_settings.json",
+            "ipc_endpoint.json",
+        ] {
+            std::fs::write(dir.join(name), b"test").unwrap();
+        }
+        let keep_file = dir.join("user_file.txt");
+        std::fs::write(&keep_file, b"keep").unwrap();
+
+        remove_user_data_files(&dir);
+
+        for name in [
+            "state.db",
+            "state.db-wal",
+            "state.db-shm",
+            "gui_settings.json",
+            "ipc_endpoint.json",
+        ] {
+            assert!(!dir.join(name).exists(), "{name} should be removed");
+        }
+        assert!(keep_file.exists(), "unrelated file must be preserved");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deferred_cleanup_command_never_uses_recursive_rmdir() {
+        let install_dir = Path::new(r"C:\Users\Alice\AppData\Local\ArhamDownloadManager");
+        let same_cmd = build_deferred_cleanup_command(install_dir, install_dir, false);
+        assert!(!same_cmd.to_ascii_uppercase().contains("/S"));
+        assert!(same_cmd.contains(
+            r#"del /F /Q "C:\Users\Alice\AppData\Local\ArhamDownloadManager\uninstall.exe""#
+        ));
+        assert!(same_cmd.contains(r#"rmdir "C:\Users\Alice\AppData\Local\ArhamDownloadManager""#));
+
+        let custom_data = Path::new(r"C:\Users\Alice\AppData\Local\CustomData");
+        let diff_cmd_keep = build_deferred_cleanup_command(install_dir, custom_data, false);
+        assert!(!diff_cmd_keep.to_ascii_uppercase().contains("/S"));
+        assert!(!diff_cmd_keep.contains("CustomData"));
+
+        let diff_cmd_del = build_deferred_cleanup_command(install_dir, custom_data, true);
+        assert!(!diff_cmd_del.to_ascii_uppercase().contains("/S"));
+        assert!(diff_cmd_del.contains(r#"rmdir "C:\Users\Alice\AppData\Local\CustomData""#));
     }
 }
