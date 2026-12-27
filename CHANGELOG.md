@@ -5,6 +5,16 @@ All notable changes to **Arham Download Manager** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-27
+
+### Added
+- **Independent per-file Download Complete popup windows (`adm-gui`):** Each completed download opens its own borderless native completion box (`show_viewport_deferred`, staggered on-screen) with **Open File**, **Open in Explorer / Reveal in Finder / Open Folder**, and **Close** (`Esc` also dismisses) — without waking or showing a hidden or minimized Main Window.
+- **Live-updating Active Downloads system tray flyout (`adm-gui`):** Clicking the downloading system tray icon on Windows & macOS opens a live-updating borderless flyout showing real-time per-file percentages, progress bars, byte counts, and speeds/ETAs (with **Show All**, **Pause All**, and **Main Window**). Linux AppIndicator updates menu item labels in-place via `MenuItem::set_text`.
+- **Pure-Rust Markdown renderer for Update Available release notes (`adm-gui`):** Properly renders headings, nested bullets and numbered lists, bold, italic, inline code chips, clickable HTTP(S) links, blockquotes, fenced code blocks, horizontal rules, and GFM tables in both Dark and Light modes with zero external dependencies.
+
+### Fixed
+- **Windows Open in Explorer directory & file selection (`adm-gui`):** Replaced quoted `explorer /select,...` with native Win32 Shell `SHOpenFolderAndSelectItems` (with properly quoted `explorer.exe /select,"<path>"` fallback and `\\?\` / `/` normalization) so both the Download Complete box and the Main Window always open the exact containing directory and highlight the exact file.
+
 ## [0.5.0] - 2026-12-27
 
 ### Added

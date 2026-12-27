@@ -1,47 +1,36 @@
-# Arham Download Manager v0.5.0
+# Arham Download Manager v0.5.1
 
 A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded download manager built in pure Rust — with zero Electron, WebView2, or OpenSSL overhead.
 
-## What's New in v0.5.0
+## What's New in v0.5.1
 
-- **Modern Cross-Platform Typography (`adm-gui` & `adm-setup`)**
-  - Bundled static **Inter** (`Light` + `Regular`, optical-weight-matched for crisp gamma rendering) and **JetBrains Mono** (`Light`) fonts (SIL OFL 1.1, attributed in `NOTICE`) with integer pixel-snapped sizes across Windows, macOS, and Linux.
-  - Balanced emphasis weights on headings, toolbar/sidebar section headers, primary buttons, and mini-window progress readouts; tabular **JetBrains Mono** on speeds, sizes, ETAs, percentages, and segment ranges.
-  - **Settings → Appearance → Font style** lets you switch live between **Inter (Modern)** (default), **System Native**, and **Classic**, with an enhanced live preview card and locked-width tab layout that eliminates horizontal flicker beside **Reset Appearance**.
-  - Automatic cached OS Unicode fallback ensures international filenames (including Bengali, Indic, Arabic, symbols, and emojis) render cleanly on every OS.
-
-- **Cross-Platform Auto-Start on OS Login**
-  - **Windows:** Registers/unregisters `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`ArhamDownloadManager`) via native `advapi32` FFI.
-  - **macOS:** Creates/removes `~/Library/LaunchAgents/com.arham.download-manager.plist` (`RunAtLoad = true`).
-  - **Linux:** Creates/removes `$XDG_CONFIG_HOME/autostart/arham-download-manager.desktop` (fallback `~/.config/autostart/...`), including `APPIMAGE` path awareness.
-- **Silent System-Tray Startup**
-  - Login launches pass `--autostart` (`--minimized` and `--tray` also supported) so Arham Download Manager starts quietly in the system tray without popping up the main window or dialogs.
-  - Toggle anytime in **Settings → General**; the app syncs with actual OS startup state and refreshes the registered executable path automatically after moves or updates.
-- **Installer Startup Option & Safe Keep-User-Data Uninstall**
-  - **Windows Setup Wizard:** Added **"Start Arham Download Manager when Windows starts"** (preserves existing choice during `--silent` updates).
-  - **Windows Uninstaller:** Added **"Also delete user data (settings and download history)"** — **unchecked by default** so your settings and download history are kept unless you explicitly choose to delete them.
-  - **Fix:** Replaced recursive `rmdir /S /Q` during uninstall with safe `del /F /Q "uninstall.exe" & rmdir "<dir>"` so user data inside `%LOCALAPPDATA%\ArhamDownloadManager` is never accidentally removed when kept.
-  - **Fix:** Windows Desktop & Start Menu shortcuts now resolve real Windows Known Folders (`SHGetKnownFolderPath`), fixing shortcut creation/removal on OneDrive-redirected or custom Desktop locations.
-  - **Fix:** Enforced single-instance execution across Windows, macOS, and Linux — clicking the Desktop shortcut while already running or hidden in the tray now restores and focuses the existing window instead of opening a duplicate instance.
-  - **Security:** Hardened loopback IPC with a 256 KiB frame limit and atomic `0600` Unix endpoint/lock file creation, validated auto-start executable paths, rejected empty install directories, and switched deferred Windows uninstall cleanup to single-quoted PowerShell `-LiteralPath`.
-  - **Linux `uninstall.sh`:** Removes the autostart `.desktop` entry and keeps user data unless `--remove-user-data` is passed.
+- **Independent Per-File Download Complete Popups (`adm-gui`)**
+  - Each completed download now opens its own borderless native completion window (`show_viewport_deferred`, staggered on-screen) with **Open File**, **Open in Explorer / Reveal in Finder / Open Folder**, and **Close** (`Esc` also dismisses).
+  - Completing a download no longer wakes or pops up a hidden or minimized Main Window.
+- **Live-Updating Active Downloads System Tray Flyout (`adm-gui`)**
+  - On **Windows & macOS**, clicking the downloading system tray icon opens a live-updating borderless flyout showing real-time per-file percentages, progress bars, downloaded/total bytes, and live speed/ETA (plus **Show All**, **Pause All**, and **Main Window**).
+  - On **Linux**, AppIndicator menu item labels update in-place via `MenuItem::set_text` without rebuilding unchanged download rows.
+- **Markdown Rendering in Update Available Dialog (`adm-gui`)**
+  - Added a zero-dependency pure-Rust Markdown renderer for release notes supporting headings, paragraphs, nested bullets/numbered lists, bold, italic, inline code chips, clickable HTTP(S) links, blockquotes, fenced code blocks, horizontal rules, and GFM tables in both Dark and Light themes.
+- **Windows Open in Explorer Fix (`adm-gui`)**
+  - Switched **Open in Explorer** (used by both the Download Complete box and the Main Window) to the native Windows Shell `SHOpenFolderAndSelectItems` API with `\\?\` / `/` normalization and a properly quoted `explorer.exe /select,"<path>"` fallback so Explorer always opens the exact containing folder and selects the exact file.
 
 ## Downloads
 
 | Platform | Artifact |
 | :--- | :--- |
-| **Windows x64 (Recommended)** | `ArhamDownloadManager-0.5.0-Setup.exe` |
-| **Windows x64 (Portable)** | `arham-download-manager-0.5.0-windows-x64.zip` |
-| **macOS Apple Silicon (`arm64`)** | `arham-download-manager-0.5.0-macos-arm64.dmg` / `.tar.gz` |
-| **macOS Intel (`x64`)** | `arham-download-manager-0.5.0-macos-x64.dmg` / `.tar.gz` |
-| **Linux x64** | `arham-download-manager-0.5.0-linux-x64.deb` / `.tar.gz` |
+| **Windows x64 (Recommended)** | `ArhamDownloadManager-0.5.1-Setup.exe` |
+| **Windows x64 (Portable)** | `arham-download-manager-0.5.1-windows-x64.zip` |
+| **macOS Apple Silicon (`arm64`)** | `arham-download-manager-0.5.1-macos-arm64.dmg` / `.tar.gz` |
+| **macOS Intel (`x64`)** | `arham-download-manager-0.5.1-macos-x64.dmg` / `.tar.gz` |
+| **Linux x64** | `arham-download-manager-0.5.1-linux-x64.deb` / `.tar.gz` |
 | **Browser Extension** | Chrome/Edge/Brave `.zip` & Firefox `.xpi` |
 | **Checksums** | `SHA256SUMS.txt` |
 
 ## Verification
 
 - Verify downloaded artifacts against `SHA256SUMS.txt` attached to this release.
-- Automated verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), **82/82** Rust workspace tests passing, and **7/7** Edge publisher tests passing.
+- Automated verification: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings), **94/94** Rust workspace tests passing, and **7/7** Edge publisher tests passing.
 
 ## License & Author
 
