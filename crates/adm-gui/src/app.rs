@@ -98,6 +98,7 @@ pub struct AdmApp {
     pub clipboard: ClipboardWatcher,
     pub tray: Option<TrayController>,
     pub minimize_to_tray: bool,
+    pub auto_start: bool,
     pub ipc_server: Option<IpcServer>,
     ipc_notify_rx: tokio_mpsc::UnboundedReceiver<String>,
     ipc_incoming_rx: tokio_mpsc::UnboundedReceiver<IncomingDownload>,
@@ -113,6 +114,7 @@ impl AdmApp {
         manager: DownloadManager,
         default_download_dir: PathBuf,
         initial_url: Option<String>,
+        start_minimized: bool,
     ) -> Self {
         let system_default_download_dir = default_download_dir.clone();
         let prefs = GuiPrefs::load_or_default(default_download_dir);
@@ -138,6 +140,17 @@ impl AdmApp {
             native_hwnd,
         );
         let minimize_to_tray = prefs.minimize_to_tray && tray.is_some();
+        let auto_start = adm_core::is_autostart_enabled();
+        if auto_start {
+            // Keep the registered executable path fresh after app updates or moves.
+            let _ = adm_core::set_autostart(true, None);
+        }
+        let hidden_on_start = start_minimized && tray.is_some();
+        if start_minimized && tray.is_none() {
+            cc.egui_ctx
+                .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            crate::tray::restore_native_window(native_hwnd);
+        }
         let (icon_rgba, icon_w, icon_h) = generate_app_icon_rgba();
         let app_icon = Arc::new(egui::IconData {
             rgba: icon_rgba,
@@ -153,6 +166,7 @@ impl AdmApp {
             global_speed_limit_bps: global_limit,
             clipboard_watch: prefs.clipboard_watch,
             minimize_to_tray,
+            auto_start,
             dismiss_extension_prompt: prefs.dismiss_extension_prompt,
             confirm_remove: prefs.confirm_remove,
             remove_delete_file: prefs.remove_delete_file,
@@ -187,7 +201,7 @@ impl AdmApp {
             .iter()
             .any(|b| b.installed && !b.extension_installed);
         let mut extension_dialog = ExtensionSetupDialog::new(browsers, ext_dir.clone());
-        if !prefs.dismiss_extension_prompt && missing_any {
+        if !hidden_on_start && !prefs.dismiss_extension_prompt && missing_any {
             extension_dialog.open = true;
         }
         sync_native_host_background(ext_dir);
@@ -240,11 +254,12 @@ impl AdmApp {
             clipboard: ClipboardWatcher::new(prefs.clipboard_watch),
             tray,
             minimize_to_tray,
+            auto_start,
             ipc_server,
             ipc_notify_rx,
             ipc_incoming_rx,
             hidden_kick_pending: Arc::new(AtomicBool::new(false)),
-            main_hidden_in_tray: false,
+            main_hidden_in_tray: hidden_on_start,
             quitting: false,
         };
 
@@ -266,21 +281,25 @@ impl AdmApp {
         }
 
         if app.auto_check_updates {
-            app.start_update_check(false);
+            app.start_update_check(&cc.egui_ctx, false);
         }
 
         app
     }
 
-    fn start_update_check(&mut self, is_manual: bool) {
+    fn start_update_check(&mut self, ctx: &egui::Context, is_manual: bool) {
         if self.update_check_rx.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
         self.update_check_rx = Some(rx);
+        let wake_ctx = ctx.clone();
+        let hwnd = self.main_hwnd;
         self.rt.spawn(async move {
             let result = check_for_update().await;
             let _ = tx.send((is_manual, result));
+            crate::tray::nudge_hidden_window_repaint(hwnd);
+            wake_ctx.request_repaint();
         });
     }
 
@@ -368,6 +387,7 @@ impl AdmApp {
             global_speed_limit_bps: self.manager.global_speed_limit(),
             clipboard_watch: self.clipboard.enabled,
             minimize_to_tray: self.minimize_to_tray,
+            auto_start: self.auto_start,
             dismiss_extension_prompt: self.dismiss_extension_prompt,
             confirm_remove: self.confirm_remove,
             remove_delete_file: self.remove_delete_file,
@@ -384,6 +404,7 @@ impl AdmApp {
     }
 
     fn open_settings_tab(&mut self, tab: SettingsTab) {
+        self.auto_start = adm_core::is_autostart_enabled();
         let prefs = self.current_prefs();
         self.settings_dialog.sync_from_prefs(&prefs);
         self.settings_dialog.tab = tab;
@@ -1086,6 +1107,13 @@ impl eframe::App for AdmApp {
                         .set_global_speed_limit(saved.global_speed_limit_bps);
                     self.clipboard.enabled = saved.clipboard_watch;
                     self.minimize_to_tray = saved.minimize_to_tray && self.tray.is_some();
+                    match adm_core::set_autostart(saved.auto_start, None) {
+                        Ok(()) => self.auto_start = saved.auto_start,
+                        Err(e) => {
+                            self.auto_start = adm_core::is_autostart_enabled();
+                            self.status_toast = Some(format!("Auto-start update failed: {e}"));
+                        }
+                    }
                     self.confirm_remove = saved.confirm_remove;
                     self.remove_delete_file = saved.remove_delete_file;
                     self.prompt_on_incoming_link = saved.prompt_on_incoming_link;
@@ -1114,6 +1142,8 @@ impl eframe::App for AdmApp {
                         .set_global_speed_limit(defaults.global_speed_limit_bps);
                     self.clipboard.enabled = defaults.clipboard_watch;
                     self.minimize_to_tray = defaults.minimize_to_tray && self.tray.is_some();
+                    let _ = adm_core::set_autostart(defaults.auto_start, None);
+                    self.auto_start = adm_core::is_autostart_enabled();
                     self.dismiss_extension_prompt = defaults.dismiss_extension_prompt;
                     self.confirm_remove = defaults.confirm_remove;
                     self.remove_delete_file = defaults.remove_delete_file;
@@ -1141,7 +1171,7 @@ impl eframe::App for AdmApp {
                     self.extension_dialog.open = true;
                 }
                 SettingsAction::CheckForUpdates => {
-                    self.start_update_check(true);
+                    self.start_update_check(ctx, true);
                 }
                 SettingsAction::CopyUrl(url) => {
                     self.copy_to_clipboard(&url);

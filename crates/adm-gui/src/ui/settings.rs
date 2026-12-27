@@ -27,6 +27,7 @@ pub struct SettingsDialog {
     pub global_speed_limit: String,
     pub clipboard_watch: bool,
     pub minimize_to_tray: bool,
+    pub auto_start: bool,
     pub confirm_remove: bool,
     pub remove_delete_file: bool,
     pub prompt_on_incoming_link: bool,
@@ -57,6 +58,7 @@ impl SettingsDialog {
             },
             clipboard_watch: prefs.clipboard_watch,
             minimize_to_tray: prefs.minimize_to_tray,
+            auto_start: prefs.auto_start,
             confirm_remove: prefs.confirm_remove,
             remove_delete_file: prefs.remove_delete_file,
             prompt_on_incoming_link: prefs.prompt_on_incoming_link,
@@ -83,6 +85,7 @@ impl SettingsDialog {
         };
         self.clipboard_watch = prefs.clipboard_watch;
         self.minimize_to_tray = prefs.minimize_to_tray;
+        self.auto_start = prefs.auto_start;
         self.confirm_remove = prefs.confirm_remove;
         self.remove_delete_file = prefs.remove_delete_file;
         self.prompt_on_incoming_link = prefs.prompt_on_incoming_link;
@@ -104,6 +107,7 @@ pub struct SavedSettings {
     pub global_speed_limit_bps: u64,
     pub clipboard_watch: bool,
     pub minimize_to_tray: bool,
+    pub auto_start: bool,
     pub confirm_remove: bool,
     pub remove_delete_file: bool,
     pub prompt_on_incoming_link: bool,
@@ -239,6 +243,17 @@ pub fn show_settings(
                         &mut dlg.minimize_to_tray,
                         "Minimize to system tray when closing window",
                     );
+                    let auto_start_label = if cfg!(target_os = "windows") {
+                        "Start Arham Download Manager automatically when Windows starts"
+                    } else if cfg!(target_os = "macos") {
+                        "Start Arham Download Manager automatically when macOS starts"
+                    } else {
+                        "Start Arham Download Manager automatically on system startup"
+                    };
+                    ui.checkbox(&mut dlg.auto_start, auto_start_label)
+                        .on_hover_text(
+                            "Launches silently in the system tray when you log in so browser downloads are captured immediately.",
+                        );
 
                     ui.add_space(10.0);
                     ui.separator();
@@ -615,6 +630,7 @@ pub fn show_settings(
                                 global_speed_limit_bps: bps,
                                 clipboard_watch: dlg.clipboard_watch,
                                 minimize_to_tray: dlg.minimize_to_tray,
+                                auto_start: dlg.auto_start,
                                 confirm_remove: dlg.confirm_remove,
                                 remove_delete_file: dlg.remove_delete_file,
                                 prompt_on_incoming_link: dlg.prompt_on_incoming_link,

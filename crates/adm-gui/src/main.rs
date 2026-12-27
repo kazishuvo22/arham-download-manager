@@ -32,11 +32,22 @@ fn main() -> eframe::Result<()> {
         .expect("failed to initialize download manager");
 
     let default_dir = default_downloads_dir();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let start_minimized_arg = args
+        .iter()
+        .any(|a| a == "--autostart" || a == "--minimized" || a == "--tray");
+    let initial_url = args
+        .iter()
+        .find(|a| a.starts_with("http://") || a.starts_with("https://"))
+        .cloned();
+    let start_minimized = start_minimized_arg && initial_url.is_none();
+
     let (icon_rgba, width, height) = icon::generate_app_icon_rgba();
     let viewport = egui::ViewportBuilder::default()
         .with_title("Arham Download Manager")
         .with_inner_size([1140.0, 700.0])
         .with_min_inner_size([640.0, 420.0])
+        .with_visible(!start_minimized)
         .with_icon(Arc::new(egui::IconData {
             rgba: icon_rgba,
             width,
@@ -48,10 +59,6 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    let initial_url = std::env::args()
-        .skip(1)
-        .find(|a| a.starts_with("http://") || a.starts_with("https://"));
-
     eframe::run_native(
         "Arham Download Manager",
         options,
@@ -62,6 +69,7 @@ fn main() -> eframe::Result<()> {
                 manager,
                 default_dir,
                 initial_url,
+                start_minimized,
             )))
         }),
     )

@@ -51,6 +51,7 @@ pub struct GuiPrefs {
     pub global_speed_limit_bps: u64,
     pub clipboard_watch: bool,
     pub minimize_to_tray: bool,
+    pub auto_start: bool,
     pub dismiss_extension_prompt: bool,
     pub confirm_remove: bool,
     pub remove_delete_file: bool,
@@ -70,6 +71,7 @@ impl Default for GuiPrefs {
             global_speed_limit_bps: 0,
             clipboard_watch: false,
             minimize_to_tray: true,
+            auto_start: false,
             dismiss_extension_prompt: false,
             confirm_remove: true,
             remove_delete_file: false,
@@ -169,6 +171,7 @@ mod tests {
             global_speed_limit_bps: 5 * 1024 * 1024,
             clipboard_watch: true,
             minimize_to_tray: false,
+            auto_start: true,
             dismiss_extension_prompt: false,
             confirm_remove: false,
             remove_delete_file: true,
@@ -192,6 +195,7 @@ mod tests {
         assert_eq!(decoded.global_speed_limit_bps, 5 * 1024 * 1024);
         assert!(decoded.clipboard_watch);
         assert!(!decoded.minimize_to_tray);
+        assert!(decoded.auto_start);
         assert!(!decoded.confirm_remove);
         assert!(decoded.remove_delete_file);
         assert!(!decoded.prompt_on_incoming_link);
@@ -205,6 +209,7 @@ mod tests {
     fn prefs_missing_remove_fields_use_safe_defaults() {
         let decoded: GuiPrefs = serde_json::from_str("{}").unwrap();
         assert!(decoded.confirm_remove);
+        assert!(!decoded.auto_start);
         assert!(!decoded.remove_delete_file);
         assert!(decoded.prompt_on_incoming_link);
         assert!(decoded.show_mini_progress_window);
