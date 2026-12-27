@@ -72,6 +72,22 @@ install -m 644 "${SRC}/arham-download-manager.svg" "${ICON_SVG_DIR}/"
 rm -rf "${EXT_DIR}"
 cp -R "${SRC}/browser-extension" "${EXT_DIR}"
 
+AUTOSTART_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/autostart"
+mkdir -p "${AUTOSTART_DIR}"
+cat > "${AUTOSTART_DIR}/arham-download-manager.desktop" <<AUTOSTART_EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Arham Download Manager
+Comment=Lightweight multi-threaded download manager
+Exec="${BIN_DIR}/adm-gui" --autostart
+Icon=arham-download-manager
+Terminal=false
+Categories=Network;FileTransfer;
+StartupWMClass=adm-gui
+X-GNOME-Autostart-enabled=true
+AUTOSTART_EOF
+
 if [[ -n "${1:-}" ]]; then
   "${BIN_DIR}/adm-native-host" --install --extension-id "$1"
 else
@@ -97,11 +113,11 @@ rm -f "${XDG_CONFIG_HOME:-${HOME}/.config}/autostart/arham-download-manager.desk
 rm -rf "${HOME}/.local/share/arham-download-manager/browser-extension"
 DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/arham-download-manager"
 if [[ "${1:-}" == "--remove-user-data" ]]; then
-  rm -f "${DATA_DIR}/state.db" "${DATA_DIR}/state.db-wal" "${DATA_DIR}/state.db-shm" "${DATA_DIR}/gui_settings.json" "${DATA_DIR}/ipc_endpoint.json"
+  rm -f "${DATA_DIR}/state.db" "${DATA_DIR}/state.db-wal" "${DATA_DIR}/state.db-shm" "${DATA_DIR}/gui_settings.json" "${DATA_DIR}/ipc_endpoint.json" "${DATA_DIR}/adm_gui.lock"
   rmdir "${DATA_DIR}" 2>/dev/null || true
   echo "Uninstalled Arham Download Manager and removed user data."
 else
-  rm -f "${DATA_DIR}/ipc_endpoint.json"
+  rm -f "${DATA_DIR}/ipc_endpoint.json" "${DATA_DIR}/adm_gui.lock"
   echo "Uninstalled Arham Download Manager. User data in ${DATA_DIR} was kept."
 fi
 EOF

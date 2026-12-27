@@ -254,77 +254,122 @@ pub fn remove_user_data_files(dir: &Path) {
     }
 }
 
-/// Builds a safe deferred `cmd /C` cleanup command for `uninstall.exe` that never
-/// uses recursive `rmdir /S`, ensuring user data files are never accidentally wiped.
+/// Builds a safe deferred PowerShell cleanup script for `uninstall.exe` that uses
+/// single-quoted `-LiteralPath` (preventing `cmd.exe` `%VAR%` expansion) and never
+/// performs recursive deletion, ensuring user data files are never accidentally wiped.
 pub fn build_deferred_cleanup_command(
     install_dir: &Path,
     user_data_dir: &Path,
     remove_user_data: bool,
 ) -> String {
-    let install_str = install_dir.to_string_lossy().replace('"', "");
-    let uninst_str = install_dir
-        .join("uninstall.exe")
-        .to_string_lossy()
-        .replace('"', "");
-    let mut cmd =
-        format!("ping 127.0.0.1 -n 2 >NUL & del /F /Q \"{uninst_str}\" & rmdir \"{install_str}\"");
+    let escape = |p: &Path| p.to_string_lossy().replace('\'', "''");
+    let install_esc = escape(install_dir);
+    let uninst_esc = escape(&install_dir.join("uninstall.exe"));
+    let mut cmd = format!(
+        "Start-Sleep -Seconds 2; \
+         Remove-Item -LiteralPath '{uninst_esc}' -Force -ErrorAction SilentlyContinue; \
+         if (-not (Get-ChildItem -LiteralPath '{install_esc}' -Force -ErrorAction SilentlyContinue)) {{ \
+           Remove-Item -LiteralPath '{install_esc}' -Force -ErrorAction SilentlyContinue \
+         }}"
+    );
     if remove_user_data && user_data_dir != install_dir {
-        let data_str = user_data_dir.to_string_lossy().replace('"', "");
-        cmd.push_str(&format!(" & rmdir \"{data_str}\""));
+        let data_esc = escape(user_data_dir);
+        cmd.push_str(&format!(
+            "; if (-not (Get-ChildItem -LiteralPath '{data_esc}' -Force -ErrorAction SilentlyContinue)) {{ \
+               Remove-Item -LiteralPath '{data_esc}' -Force -ErrorAction SilentlyContinue \
+             }}"
+        ));
     }
     cmd
 }
 
-/// Checks whether Arham Download Manager is currently registered to auto-start on Windows login.
-pub fn is_windows_autostart_enabled() -> bool {
-    #[cfg(windows)]
-    {
-        Command::new("reg")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args([
-                "query",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "ArhamDownloadManager",
-            ])
-            .output()
-            .is_ok_and(|out| out.status.success())
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
 #[cfg(windows)]
 fn set_windows_autostart(gui_exe: &Path, enabled: bool) {
-    if enabled {
-        let cmd = format!("\"{}\" --autostart", gui_exe.display());
-        let _ = Command::new("reg")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args([
-                "add",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "ArhamDownloadManager",
-                "/t",
-                "REG_SZ",
-                "/d",
-                &cmd,
-                "/f",
-            ])
-            .status();
-    } else {
-        let _ = Command::new("reg")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args([
-                "delete",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "ArhamDownloadManager",
-                "/f",
-            ])
-            .status();
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+
+    const HKEY_CURRENT_USER: isize = -2_147_483_647;
+    const KEY_SET_VALUE: u32 = 0x0002;
+    const REG_SZ: u32 = 1;
+    const ERROR_SUCCESS: i32 = 0;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegCreateKeyExW(
+            hkey: isize,
+            lp_sub_key: *const u16,
+            reserved: u32,
+            lp_class: *const u16,
+            dw_options: u32,
+            sam_desired: u32,
+            lp_security_attributes: *const core::ffi::c_void,
+            phk_result: *mut isize,
+            lpdw_disposition: *mut u32,
+        ) -> i32;
+        fn RegOpenKeyExW(
+            hkey: isize,
+            lp_sub_key: *const u16,
+            ul_options: u32,
+            sam_desired: u32,
+            phk_result: *mut isize,
+        ) -> i32;
+        fn RegSetValueExW(
+            hkey: isize,
+            lp_value_name: *const u16,
+            reserved: u32,
+            dw_type: u32,
+            lp_data: *const u8,
+            cb_data: u32,
+        ) -> i32;
+        fn RegDeleteValueW(hkey: isize, lp_value_name: *const u16) -> i32;
+        fn RegCloseKey(hkey: isize) -> i32;
+    }
+
+    let to_wide = |s: &str| -> Vec<u16> { OsStr::new(s).encode_wide().chain(Some(0)).collect() };
+    let sub_key_w = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    let value_name_w = to_wide("ArhamDownloadManager");
+    let mut hkey: isize = 0;
+
+    // Safety: all wide string buffers are NUL-terminated and live across the Win32 call;
+    // `hkey` is closed before returning when opened/created successfully.
+    unsafe {
+        if enabled {
+            let cmd = format!("\"{}\" --autostart", gui_exe.display());
+            let data_w = to_wide(&cmd);
+            if RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                sub_key_w.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_SET_VALUE,
+                std::ptr::null(),
+                &mut hkey,
+                std::ptr::null_mut(),
+            ) == ERROR_SUCCESS
+            {
+                let byte_len = (data_w.len() * std::mem::size_of::<u16>()) as u32;
+                let _ = RegSetValueExW(
+                    hkey,
+                    value_name_w.as_ptr(),
+                    0,
+                    REG_SZ,
+                    data_w.as_ptr() as *const u8,
+                    byte_len,
+                );
+                RegCloseKey(hkey);
+            }
+        } else if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            sub_key_w.as_ptr(),
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        ) == ERROR_SUCCESS
+        {
+            let _ = RegDeleteValueW(hkey, value_name_w.as_ptr());
+            RegCloseKey(hkey);
+        }
     }
 }
 
@@ -360,6 +405,12 @@ pub fn wait_for_pid_exit(pid: u32, timeout_ms: u32) {
 pub fn install_all(opts: InstallOptions, exe_path: PathBuf, tx: Sender<ProgressMsg>) {
     #[cfg(windows)]
     {
+        if opts.install_dir.to_string_lossy().trim().is_empty() {
+            let _ = tx.send(ProgressMsg::Error(
+                "Install directory cannot be empty.".into(),
+            ));
+            return;
+        }
         if opts.stop_running_services {
             let _ = tx.send(ProgressMsg::Status {
                 label: "Stopping running Arham Download Manager services...".into(),
@@ -411,13 +462,8 @@ pub fn install_all(opts: InstallOptions, exe_path: PathBuf, tx: Sender<ProgressM
                 label: "Creating Start Menu shortcut...".into(),
                 fraction: 0.80,
             });
-            if let Ok(appdata) = std::env::var("APPDATA") {
-                let lnk = PathBuf::from(appdata)
-                    .join("Microsoft")
-                    .join("Windows")
-                    .join("Start Menu")
-                    .join("Programs")
-                    .join("Arham Download Manager.lnk");
+            if let Some(programs_dir) = windows_start_menu_programs_dir() {
+                let lnk = programs_dir.join("Arham Download Manager.lnk");
                 create_shortcut(&lnk, &gui_exe, &opts.install_dir);
             }
         }
@@ -427,10 +473,8 @@ pub fn install_all(opts: InstallOptions, exe_path: PathBuf, tx: Sender<ProgressM
                 label: "Creating Desktop shortcut...".into(),
                 fraction: 0.84,
             });
-            if let Ok(profile) = std::env::var("USERPROFILE") {
-                let lnk = PathBuf::from(profile)
-                    .join("Desktop")
-                    .join("Arham Download Manager.lnk");
+            if let Some(desktop_dir) = windows_desktop_dir() {
+                let lnk = desktop_dir.join("Arham Download Manager.lnk");
                 create_shortcut(&lnk, &gui_exe, &opts.install_dir);
             }
         }
@@ -502,6 +546,12 @@ pub fn uninstall_all(
 ) {
     #[cfg(windows)]
     {
+        if install_dir.to_string_lossy().trim().is_empty() {
+            let _ = tx.send(ProgressMsg::Error(
+                "Install directory cannot be empty.".into(),
+            ));
+            return;
+        }
         if stop_services {
             let _ = tx.send(ProgressMsg::Status {
                 label: "Stopping running Arham Download Manager services...".into(),
@@ -535,6 +585,9 @@ pub fn uninstall_all(
             label: "Removing shortcuts...".into(),
             fraction: 0.40,
         });
+        if let Some(programs_dir) = windows_start_menu_programs_dir() {
+            let _ = std::fs::remove_file(programs_dir.join("Arham Download Manager.lnk"));
+        }
         if let Ok(appdata) = std::env::var("APPDATA") {
             let _ = std::fs::remove_file(
                 PathBuf::from(appdata)
@@ -544,6 +597,9 @@ pub fn uninstall_all(
                     .join("Programs")
                     .join("Arham Download Manager.lnk"),
             );
+        }
+        if let Some(desktop_dir) = windows_desktop_dir() {
+            let _ = std::fs::remove_file(desktop_dir.join("Arham Download Manager.lnk"));
         }
         if let Ok(profile) = std::env::var("USERPROFILE") {
             let _ = std::fs::remove_file(
@@ -606,9 +662,16 @@ pub fn uninstall_all(
         // Deferred self-removal of uninstall.exe and empty directories (never recursive).
         let cleanup_cmd =
             build_deferred_cleanup_command(&install_dir, &user_data_dir, remove_user_data);
-        let _ = Command::new("cmd")
+        let _ = Command::new("powershell")
             .creation_flags(CREATE_NO_WINDOW)
-            .args(["/C", &cleanup_cmd])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                &cleanup_cmd,
+            ])
             .spawn();
 
         let done_msg = if remove_user_data {
@@ -660,7 +723,109 @@ fn copy_stub(src_exe: &Path, stub_len: u64, dst_exe: &Path) -> std::io::Result<(
 }
 
 #[cfg(windows)]
+fn get_known_folder_path(folder_id: &[u8; 16]) -> Option<PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetKnownFolderPath(
+            rfid: *const Guid,
+            dw_flags: u32,
+            h_token: isize,
+            ppsz_path: *mut *mut u16,
+        ) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoTaskMemFree(pv: *mut core::ffi::c_void);
+    }
+
+    let guid = Guid {
+        data1: u32::from_le_bytes([folder_id[0], folder_id[1], folder_id[2], folder_id[3]]),
+        data2: u16::from_le_bytes([folder_id[4], folder_id[5]]),
+        data3: u16::from_le_bytes([folder_id[6], folder_id[7]]),
+        data4: [
+            folder_id[8],
+            folder_id[9],
+            folder_id[10],
+            folder_id[11],
+            folder_id[12],
+            folder_id[13],
+            folder_id[14],
+            folder_id[15],
+        ],
+    };
+
+    let mut path_ptr: *mut u16 = std::ptr::null_mut();
+    // Safety: `SHGetKnownFolderPath` allocates a NUL-terminated UTF-16 buffer via COM allocator
+    // on success (and may return non-null on error); we unconditionally free non-null pointers.
+    unsafe {
+        let hr = SHGetKnownFolderPath(&guid, 0, 0, &mut path_ptr);
+        let result = if hr == 0 && !path_ptr.is_null() {
+            let mut len = 0usize;
+            while *path_ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(path_ptr, len);
+            let p = PathBuf::from(OsString::from_wide(slice));
+            (!p.as_os_str().is_empty()).then_some(p)
+        } else {
+            None
+        };
+        if !path_ptr.is_null() {
+            CoTaskMemFree(path_ptr as *mut core::ffi::c_void);
+        }
+        result
+    }
+}
+
+#[cfg(windows)]
+fn windows_desktop_dir() -> Option<PathBuf> {
+    // FOLDERID_Desktop: {B4BFCC3A-DB2C-424C-B029-7FE99A87C641}
+    const FOLDERID_DESKTOP: [u8; 16] = [
+        0x3A, 0xCC, 0xBF, 0xB4, 0x2C, 0xDB, 0x4C, 0x42, 0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6,
+        0x41,
+    ];
+    get_known_folder_path(&FOLDERID_DESKTOP).or_else(|| {
+        std::env::var("USERPROFILE")
+            .ok()
+            .map(|p| PathBuf::from(p).join("Desktop"))
+    })
+}
+
+#[cfg(windows)]
+fn windows_start_menu_programs_dir() -> Option<PathBuf> {
+    // FOLDERID_Programs: {A77F5D77-2E2B-44C3-A6A2-ABA601054A51}
+    const FOLDERID_PROGRAMS: [u8; 16] = [
+        0x77, 0x5D, 0x7F, 0xA7, 0x2B, 0x2E, 0xC3, 0x44, 0xA6, 0xA2, 0xAB, 0xA6, 0x01, 0x05, 0x4A,
+        0x51,
+    ];
+    get_known_folder_path(&FOLDERID_PROGRAMS).or_else(|| {
+        std::env::var("APPDATA").ok().map(|p| {
+            PathBuf::from(p)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+        })
+    })
+}
+
+#[cfg(windows)]
 fn create_shortcut(lnk_path: &Path, target: &Path, work_dir: &Path) {
+    if let Some(parent) = lnk_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
     let escape = |p: &Path| p.to_string_lossy().replace('\'', "''");
     let script = format!(
         "$ws = New-Object -ComObject WScript.Shell; \
@@ -810,21 +975,39 @@ mod tests {
 
     #[test]
     fn deferred_cleanup_command_never_uses_recursive_rmdir() {
-        let install_dir = Path::new(r"C:\Users\Alice\AppData\Local\ArhamDownloadManager");
+        let install_dir = Path::new(r"C:\Users\Alice's PC\AppData\Local\ArhamDownloadManager");
         let same_cmd = build_deferred_cleanup_command(install_dir, install_dir, false);
+        assert!(!same_cmd.to_ascii_lowercase().contains("-recurse"));
         assert!(!same_cmd.to_ascii_uppercase().contains("/S"));
+        assert!(same_cmd.contains("-LiteralPath"));
+        assert!(same_cmd.contains("Alice''s PC"));
         assert!(same_cmd.contains(
-            r#"del /F /Q "C:\Users\Alice\AppData\Local\ArhamDownloadManager\uninstall.exe""#
+            r"Remove-Item -LiteralPath 'C:\Users\Alice''s PC\AppData\Local\ArhamDownloadManager\uninstall.exe'"
         ));
-        assert!(same_cmd.contains(r#"rmdir "C:\Users\Alice\AppData\Local\ArhamDownloadManager""#));
 
         let custom_data = Path::new(r"C:\Users\Alice\AppData\Local\CustomData");
         let diff_cmd_keep = build_deferred_cleanup_command(install_dir, custom_data, false);
-        assert!(!diff_cmd_keep.to_ascii_uppercase().contains("/S"));
+        assert!(!diff_cmd_keep.to_ascii_lowercase().contains("-recurse"));
         assert!(!diff_cmd_keep.contains("CustomData"));
 
         let diff_cmd_del = build_deferred_cleanup_command(install_dir, custom_data, true);
-        assert!(!diff_cmd_del.to_ascii_uppercase().contains("/S"));
-        assert!(diff_cmd_del.contains(r#"rmdir "C:\Users\Alice\AppData\Local\CustomData""#));
+        assert!(!diff_cmd_del.to_ascii_lowercase().contains("-recurse"));
+        assert!(diff_cmd_del
+            .contains(r"Remove-Item -LiteralPath 'C:\Users\Alice\AppData\Local\CustomData'"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_known_folder_desktop_and_programs_resolve() {
+        let desktop = windows_desktop_dir().expect("desktop folder should resolve");
+        assert!(!desktop.as_os_str().is_empty());
+        assert!(desktop.exists(), "desktop folder should exist: {desktop:?}");
+
+        let programs = windows_start_menu_programs_dir().expect("programs folder should resolve");
+        assert!(!programs.as_os_str().is_empty());
+        assert!(
+            programs.exists(),
+            "programs folder should exist: {programs:?}"
+        );
     }
 }

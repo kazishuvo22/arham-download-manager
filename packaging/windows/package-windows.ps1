@@ -123,6 +123,10 @@ Write-Host "Installed Arham Download Manager to $InstallDir"
 '@
 
 $UninstallScript = @'
+param(
+    [switch]$RemoveUserData
+)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -130,14 +134,20 @@ $ProgressPreference = "SilentlyContinue"
 $InstallDir = Join-Path $env:LOCALAPPDATA "ArhamDownloadManager"
 $HostExe = Join-Path $InstallDir "adm-native-host.exe"
 
+Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "ArhamDownloadManager" -ErrorAction SilentlyContinue
+
 if (Test-Path $HostExe) {
     & $HostExe --uninstall
 }
 
-$ProgramsDir = [Environment]::GetFolderPath("Programs")
-$ShortcutPath = Join-Path $ProgramsDir "Arham Download Manager.lnk"
-if (Test-Path $ShortcutPath) {
-    Remove-Item -Path $ShortcutPath -Force
+foreach ($FolderName in @("Programs", "Desktop")) {
+    $FolderPath = [Environment]::GetFolderPath($FolderName)
+    if (-not [string]::IsNullOrWhiteSpace($FolderPath)) {
+        $ShortcutPath = Join-Path $FolderPath "Arham Download Manager.lnk"
+        if (Test-Path $ShortcutPath) {
+            Remove-Item -Path $ShortcutPath -Force
+        }
+    }
 }
 
 $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -149,10 +159,35 @@ if (-not [string]::IsNullOrWhiteSpace($UserPath)) {
 }
 
 if (Test-Path $InstallDir) {
-    Remove-Item -Path $InstallDir -Recurse -Force
+    foreach ($name in @("adm-gui.exe", "adm.exe", "adm-native-host.exe", "README.md", "LICENSE", "NOTICE", "ipc_endpoint.json")) {
+        $target = Join-Path $InstallDir $name
+        if (Test-Path $target) {
+            Remove-Item -Path $target -Force
+        }
+    }
+    $ExtDir = Join-Path $InstallDir "browser-extension"
+    if (Test-Path $ExtDir) {
+        Remove-Item -Path $ExtDir -Recurse -Force
+    }
+    if ($RemoveUserData) {
+        foreach ($name in @("state.db", "state.db-wal", "state.db-shm", "gui_settings.json")) {
+            $target = Join-Path $InstallDir $name
+            if (Test-Path $target) {
+                Remove-Item -Path $target -Force
+            }
+        }
+    }
+    $Remaining = Get-ChildItem -Path $InstallDir -Force -ErrorAction SilentlyContinue
+    if (-not $Remaining) {
+        Remove-Item -Path $InstallDir -Force
+    }
 }
 
-Write-Host "Uninstalled Arham Download Manager."
+if ($RemoveUserData) {
+    Write-Host "Uninstalled Arham Download Manager and removed user data."
+} else {
+    Write-Host "Uninstalled Arham Download Manager. User data was kept."
+}
 '@
 
 Set-Content -Path (Join-Path $StageDir "install.ps1") -Value $InstallScript -Encoding UTF8
