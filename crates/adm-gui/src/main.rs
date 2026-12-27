@@ -54,16 +54,22 @@ fn main() -> eframe::Result<()> {
 
     let default_dir = default_downloads_dir();
     let (icon_rgba, width, height) = icon::generate_app_icon_rgba();
-    let viewport = egui::ViewportBuilder::default()
+    let mut viewport = egui::ViewportBuilder::default()
         .with_title("Arham Download Manager")
         .with_inner_size([1140.0, 700.0])
         .with_min_inner_size([640.0, 420.0])
         .with_visible(!start_minimized)
+        .with_active(!start_minimized)
         .with_icon(Arc::new(egui::IconData {
             rgba: icon_rgba,
             width,
             height,
         }));
+    if start_minimized {
+        // `eframe` 0.31 calls `window.set_visible(true)` once right after painting frame 1;
+        // place the window off-screen so that single frame never flashes or steals focus.
+        viewport = viewport.with_position([-32000.0, -32000.0]);
+    }
 
     let options = eframe::NativeOptions {
         viewport,

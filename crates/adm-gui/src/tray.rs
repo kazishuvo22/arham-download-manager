@@ -136,6 +136,23 @@ fn truncate_middle(s: &str, max_chars: usize) -> String {
     format!("{prefix}...{suffix}")
 }
 
+fn is_offscreen_origin(x: i32, y: i32) -> bool {
+    x < -10_000 || y < -10_000
+}
+
+fn centered_origin(
+    area_left: i32,
+    area_top: i32,
+    area_w: i32,
+    area_h: i32,
+    win_w: i32,
+    win_h: i32,
+) -> (i32, i32) {
+    let x = area_left + ((area_w - win_w) / 2).max(0);
+    let y = area_top + ((area_h - win_h) / 2).max(0);
+    (x, y)
+}
+
 /// Immediately restores and brings a hidden or minimized native window to the foreground.
 pub fn restore_native_window(hwnd: Option<isize>) {
     #[cfg(windows)]
@@ -143,9 +160,41 @@ pub fn restore_native_window(hwnd: Option<isize>) {
         if let Some(h) = hwnd.filter(|&v| v != 0) {
             const SW_SHOW: i32 = 5;
             const SW_RESTORE: i32 = 9;
+            const SPI_GETWORKAREA: u32 = 0x0030;
+            const SM_CXSCREEN: i32 = 0;
+            const SM_CYSCREEN: i32 = 1;
+            const SWP_NOSIZE: u32 = 0x0001;
+            const SWP_NOZORDER: u32 = 0x0004;
+            const SWP_NOACTIVATE: u32 = 0x0010;
+
+            #[repr(C)]
+            #[derive(Default)]
+            struct Rect {
+                left: i32,
+                top: i32,
+                right: i32,
+                bottom: i32,
+            }
 
             extern "system" {
                 fn IsIconic(hwnd: isize) -> i32;
+                fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
+                fn SystemParametersInfoW(
+                    action: u32,
+                    param: u32,
+                    pv_param: *mut Rect,
+                    win_ini: u32,
+                ) -> i32;
+                fn GetSystemMetrics(index: i32) -> i32;
+                fn SetWindowPos(
+                    hwnd: isize,
+                    insert_after: isize,
+                    x: i32,
+                    y: i32,
+                    cx: i32,
+                    cy: i32,
+                    flags: u32,
+                ) -> i32;
                 fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
                 fn BringWindowToTop(hwnd: isize) -> i32;
                 fn SetForegroundWindow(hwnd: isize) -> i32;
@@ -154,6 +203,33 @@ pub fn restore_native_window(hwnd: Option<isize>) {
 
             // Safety: `h` is the live Win32 HWND obtained for this application's window.
             unsafe {
+                let mut win_rect = Rect::default();
+                if GetWindowRect(h, &mut win_rect) != 0
+                    && is_offscreen_origin(win_rect.left, win_rect.top)
+                {
+                    let win_w = (win_rect.right - win_rect.left).max(640);
+                    let win_h = (win_rect.bottom - win_rect.top).max(420);
+                    let mut work = Rect::default();
+                    let (area_left, area_top, area_w, area_h) =
+                        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work, 0) != 0 {
+                            (
+                                work.left,
+                                work.top,
+                                (work.right - work.left).max(win_w),
+                                (work.bottom - work.top).max(win_h),
+                            )
+                        } else {
+                            (
+                                0,
+                                0,
+                                GetSystemMetrics(SM_CXSCREEN).max(win_w),
+                                GetSystemMetrics(SM_CYSCREEN).max(win_h),
+                            )
+                        };
+                    let (x, y) = centered_origin(area_left, area_top, area_w, area_h, win_w, win_h);
+                    SetWindowPos(h, 0, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+
                 let cmd = if IsIconic(h) != 0 {
                     SW_RESTORE
                 } else {
@@ -613,6 +689,7 @@ impl TrayController {
         mini_shared: Arc<Mutex<MiniSharedState>>,
         ipc_endpoint_path: PathBuf,
         native_hwnd: Option<isize>,
+        retry_on_boot: bool,
     ) -> Option<Self> {
         let (action_tx, action_rx) = mpsc::channel();
         let quit_requested = Arc::new(AtomicBool::new(false));
@@ -634,16 +711,27 @@ impl TrayController {
             std::thread::Builder::new()
                 .name("adm-tray".into())
                 .spawn(move || {
-                    let Some(main_tray) = build_main_tray_and_handlers(
-                        thread_ctx.clone(),
-                        thread_manager.clone(),
-                        mini_shared,
-                        ipc_endpoint_path,
-                        native_hwnd,
-                        action_tx,
-                        thread_quit,
-                        Arc::clone(&thread_active_count),
-                    ) else {
+                    let max_attempts = if retry_on_boot { 10 } else { 1 };
+                    let mut main_tray_opt = None;
+                    for attempt in 0..max_attempts {
+                        if let Some(t) = build_main_tray_and_handlers(
+                            thread_ctx.clone(),
+                            thread_manager.clone(),
+                            Arc::clone(&mini_shared),
+                            ipc_endpoint_path.clone(),
+                            native_hwnd,
+                            action_tx.clone(),
+                            Arc::clone(&thread_quit),
+                            Arc::clone(&thread_active_count),
+                        ) {
+                            main_tray_opt = Some(t);
+                            break;
+                        }
+                        if attempt + 1 < max_attempts {
+                            std::thread::sleep(Duration::from_millis(500));
+                        }
+                    }
+                    let Some(main_tray) = main_tray_opt else {
                         let _ = init_tx.send(false);
                         return;
                     };
@@ -678,10 +766,12 @@ impl TrayController {
                 })
                 .ok()?;
 
-            if !init_rx
-                .recv_timeout(Duration::from_secs(3))
-                .unwrap_or(false)
-            {
+            let timeout = if retry_on_boot {
+                Duration::from_secs(8)
+            } else {
+                Duration::from_secs(3)
+            };
+            if !init_rx.recv_timeout(timeout).unwrap_or(false) {
                 return None;
             }
 
@@ -695,6 +785,7 @@ impl TrayController {
 
         #[cfg(not(windows))]
         {
+            let _ = retry_on_boot;
             let main_tray = build_main_tray_and_handlers(
                 ctx,
                 manager,
@@ -923,5 +1014,17 @@ mod tests {
         assert!(!is_native_window_visible(None));
         #[cfg(not(windows))]
         assert!(is_native_window_visible(None));
+    }
+
+    #[test]
+    fn offscreen_and_centered_origin_helpers_work() {
+        assert!(is_offscreen_origin(-32000, -32000));
+        assert!(is_offscreen_origin(-32000, 100));
+        assert!(is_offscreen_origin(100, -32000));
+        assert!(!is_offscreen_origin(0, 0));
+        assert!(!is_offscreen_origin(120, 80));
+
+        assert_eq!(centered_origin(0, 0, 1920, 1040, 1140, 700), (390, 170));
+        assert_eq!(centered_origin(100, 40, 800, 600, 1140, 700), (100, 40));
     }
 }

@@ -105,6 +105,8 @@ pub struct AdmApp {
     ipc_focus_rx: tokio_mpsc::UnboundedReceiver<()>,
     hidden_kick_pending: Arc<AtomicBool>,
     main_hidden_in_tray: bool,
+    startup_hide_frames: u8,
+    needs_recenter_on_show: bool,
     quitting: bool,
 }
 
@@ -139,6 +141,7 @@ impl AdmApp {
             Arc::clone(&mini_shared),
             ipc_endpoint_path.clone(),
             native_hwnd,
+            start_minimized,
         );
         let minimize_to_tray = prefs.minimize_to_tray && tray.is_some();
         let auto_start = adm_core::is_autostart_enabled();
@@ -147,7 +150,12 @@ impl AdmApp {
             let _ = adm_core::set_autostart(true, None);
         }
         let hidden_on_start = start_minimized && tray.is_some();
+        let needs_recenter_on_show = hidden_on_start;
         if start_minimized && tray.is_none() {
+            cc.egui_ctx
+                .send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                    120.0, 80.0,
+                )));
             cc.egui_ctx
                 .send_viewport_cmd(egui::ViewportCommand::Visible(true));
             crate::tray::restore_native_window(native_hwnd);
@@ -264,6 +272,8 @@ impl AdmApp {
             ipc_focus_rx,
             hidden_kick_pending: Arc::new(AtomicBool::new(false)),
             main_hidden_in_tray: hidden_on_start,
+            startup_hide_frames: if hidden_on_start { 2 } else { 0 },
+            needs_recenter_on_show,
             quitting: false,
         };
 
@@ -513,6 +523,19 @@ impl AdmApp {
 
     fn show_main_window(&mut self, ctx: &egui::Context) {
         self.main_hidden_in_tray = false;
+        self.startup_hide_frames = 0;
+        if self.needs_recenter_on_show {
+            self.needs_recenter_on_show = false;
+            let pos = if let Some(mon) = ctx.input(|i| i.viewport().monitor_size) {
+                egui::pos2(
+                    ((mon.x - 1140.0) * 0.5).max(40.0),
+                    ((mon.y - 700.0) * 0.5).max(40.0),
+                )
+            } else {
+                egui::pos2(120.0, 80.0)
+            };
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -598,6 +621,17 @@ impl AdmApp {
 impl eframe::App for AdmApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_tray_and_close(ctx);
+
+        // `eframe` 0.31 unconditionally calls `window.set_visible(true)` right after painting
+        // frame 1, so re-hide in `handle_viewport_output` during silent tray startup.
+        if self.main_hidden_in_tray && self.startup_hide_frames > 0 {
+            self.startup_hide_frames -= 1;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            crate::tray::hide_native_window(self.main_hwnd);
+            if self.startup_hide_frames > 0 {
+                ctx.request_repaint();
+            }
+        }
 
         let mut focus_requested = false;
         while self.ipc_focus_rx.try_recv().is_ok() {
@@ -1373,7 +1407,9 @@ impl eframe::App for AdmApp {
                         self.settings_dialog.update_check_status =
                             Some(format!("Update available: v{}", update.latest_version));
                         self.update_dialog.show_release(update);
-                        self.show_main_window(ctx);
+                        if is_manual || !self.main_hidden_in_tray {
+                            self.show_main_window(ctx);
+                        }
                     }
                 }
                 Ok(None) => {
