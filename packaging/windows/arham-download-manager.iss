@@ -2,7 +2,7 @@
 ; Build locally with: iscc packaging\windows\arham-download-manager.iss
 
 #define MyAppName "Arham Download Manager"
-#define MyAppVersion "0.4.0"
+#define MyAppVersion "0.5.0"
 #define MyAppPublisher "Kamruzzman Shuvo"
 #define MyAppURL "https://github.com/kazishuvo22"
 #define MyAppExeName "adm-gui.exe"

@@ -5,6 +5,23 @@ All notable changes to **Arham Download Manager** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-27
+
+### Added
+- **Modern cross-platform typography (`adm-gui`, `adm-setup`):** Bundled static **Inter** (`Light` + `Regular`, optical-weight-matched for `egui_glow` gamma rendering) and **JetBrains Mono** (`Light`) fonts under SIL Open Font License 1.1 (`assets/fonts/`, attributed in `NOTICE`) with integer pixel-snapped sizing so headings, active titles, primary buttons, and live transfer metrics render crisply across Windows, macOS, and Linux.
+- **Font Style selector & live preview:** Added **Settings → Appearance → Font style** with **Inter (Modern)** (default), **System Native** (`Segoe UI` / `SF Pro` / `Noto Sans` with Inter fallback), and **Classic**, plus an expanded live preview card showing heading, body, monospace transfer readout, and button samples.
+- **Automatic OS Unicode fallback:** Added cached, bounded runtime fallback probing for international filenames (Bengali, Indic, Arabic, symbols, and emojis) on Windows, macOS, and Linux.
+- **Cross-platform OS auto-start (`adm-core::autostart`, `adm-gui`, `adm-setup`):** Automatically start Arham Download Manager on login on Windows (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` via `advapi32`), macOS (`~/Library/LaunchAgents/com.arham.download-manager.plist`), and Linux (`$XDG_CONFIG_HOME/autostart/arham-download-manager.desktop` with `APPIMAGE` path awareness).
+- **Silent system-tray launch & Settings toggle:** Added `--autostart`, `--minimized`, and `--tray` CLI flags so login launches start hidden in the system tray (falling back to visible if no tray is available), plus a platform-aware **Settings → General** checkbox that syncs directly with OS startup registration and refreshes the registered executable path after updates or moves.
+- **Installer startup option & keep-user-data uninstall toggle:** Added **"Start Arham Download Manager when Windows starts"** in the Setup Wizard (preserving existing preference during `--silent` updates) and **"Also delete user data (settings and download history)"** in the Uninstall Wizard (unchecked by default so user data is kept).
+- **Linux uninstall cleanup:** `uninstall.sh` removes the XDG autostart `.desktop` entry and keeps user data unless `--remove-user-data` is passed.
+
+### Fixed
+- **Safe Windows uninstallation:** Replaced recursive `rmdir /S /Q` during uninstall with safe `del /F /Q "uninstall.exe" & rmdir "<dir>"` so persisted user settings and download history (`gui_settings.json`, `state.db`) in `%LOCALAPPDATA%\ArhamDownloadManager` are never deleted when keeping user data.
+- **Redirected Windows Desktop & Start Menu shortcuts:** Resolved real Windows Known Folders (`SHGetKnownFolderPath`) when creating/removing Desktop and Start Menu shortcuts, fixing shortcut creation on OneDrive-redirected or custom Desktop locations.
+- **Single-instance enforcement:** Re-launching Arham Download Manager (for example via the Desktop shortcut while already running or hidden in the system tray) now focuses the existing window via authenticated loopback IPC instead of opening a duplicate instance.
+- **IPC & installer security hardening:** Bounded IPC frame reads to 256 KiB (preventing pre-auth memory exhaustion), created Unix `ipc_endpoint.json.tmp` and `adm_gui.lock` directly with `0600` permissions, validated auto-start executable paths (absolute, no control characters), rejected empty install directories in `adm-setup`, and switched deferred uninstall cleanup to single-quoted PowerShell `-LiteralPath`.
+
 ## [0.4.0] - 2026-12-26
 
 ### Added
