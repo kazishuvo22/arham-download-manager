@@ -220,3 +220,71 @@ async fn ipc_incoming_prompt_channel_holds_download_for_confirmation() {
     drop(server);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn ipc_focus_main_wakes_and_notifies_listener() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = unique_dir("focus_main");
+    let db = dir.join("state.db");
+    let ep_path = dir.join("ipc_endpoint.json");
+
+    let mgr = DownloadManager::new(db, 2, DownloadConfig::default(), Handle::current()).unwrap();
+    let (focus_tx, mut focus_rx) = mpsc::unbounded_channel();
+    let woke = Arc::new(AtomicBool::new(false));
+    let woke_cb = Arc::clone(&woke);
+
+    let server = IpcServer::start_with_focus(
+        mgr,
+        dir.clone(),
+        ep_path.clone(),
+        &Handle::current(),
+        None,
+        None,
+        None,
+        Some(focus_tx),
+        Some(Arc::new(move || {
+            woke_cb.store(true, Ordering::SeqCst);
+        })),
+    )
+    .unwrap();
+
+    let resp = IpcClient::send(&ep_path, IpcRequest::FocusMain)
+        .await
+        .unwrap();
+    assert!(matches!(resp, IpcResponse::Focused));
+    assert!(woke.load(Ordering::SeqCst), "on_wake callback must fire");
+    assert!(focus_rx.try_recv().is_ok(), "focus signal must be sent");
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn ipc_rejects_oversized_frame_without_oom() {
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpStream;
+
+    let dir = unique_dir("oversized_frame");
+    let db = dir.join("state.db");
+    let ep_path = dir.join("ipc_endpoint.json");
+
+    let mgr = DownloadManager::new(db, 2, DownloadConfig::default(), Handle::current()).unwrap();
+    let server =
+        IpcServer::start(mgr, dir.clone(), ep_path.clone(), &Handle::current(), None).unwrap();
+
+    // Send > 256 KiB without a newline to verify bounded frame handling.
+    let mut raw_stream = TcpStream::connect(("127.0.0.1", server.port()))
+        .await
+        .unwrap();
+    let payload = vec![b'A'; 300 * 1024];
+    let _ = raw_stream.write_all(&payload).await;
+    drop(raw_stream);
+
+    // Server must remain healthy and respond to a valid authenticated Ping.
+    let pong = IpcClient::send(&ep_path, IpcRequest::Ping).await.unwrap();
+    assert!(matches!(pong, IpcResponse::Pong { .. }));
+
+    drop(server);
+    let _ = std::fs::remove_dir_all(&dir);
+}

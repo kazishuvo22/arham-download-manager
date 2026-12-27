@@ -162,6 +162,20 @@ fn linux_autostart_path() -> Option<PathBuf> {
     linux_autostart_path_from(xdg.as_deref(), home.as_deref())
 }
 
+fn validate_autostart_exe(exe: &Path) -> Result<(), String> {
+    let raw = exe.to_string_lossy();
+    if raw.trim().is_empty() {
+        return Err("Auto-start executable path cannot be empty.".into());
+    }
+    if !exe.is_absolute() {
+        return Err("Auto-start executable path must be absolute.".into());
+    }
+    if raw.contains('\0') || raw.contains('\r') || raw.contains('\n') {
+        return Err("Auto-start executable path contains invalid control characters.".into());
+    }
+    Ok(())
+}
+
 /// Enables or disables OS auto-start on user login.
 pub fn set_autostart(enabled: bool, exe_path: Option<&Path>) -> Result<(), String> {
     #[cfg(target_os = "windows")]
@@ -171,6 +185,7 @@ pub fn set_autostart(enabled: bool, exe_path: Option<&Path>) -> Result<(), Strin
                 Some(p) => p.to_path_buf(),
                 None => resolve_gui_executable()?,
             };
+            validate_autostart_exe(&exe)?;
             let cmd = format_windows_run_command(&exe);
             win_reg::set_run_value(WINDOWS_RUN_KEY, WINDOWS_RUN_VALUE, &cmd)
         } else {
@@ -187,6 +202,7 @@ pub fn set_autostart(enabled: bool, exe_path: Option<&Path>) -> Result<(), Strin
                 Some(p) => p.to_path_buf(),
                 None => resolve_gui_executable()?,
             };
+            validate_autostart_exe(&exe)?;
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("Failed to create LaunchAgents directory: {e}"))?;
@@ -212,6 +228,7 @@ pub fn set_autostart(enabled: bool, exe_path: Option<&Path>) -> Result<(), Strin
                 Some(p) => p.to_path_buf(),
                 None => resolve_gui_executable()?,
             };
+            validate_autostart_exe(&exe)?;
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|e| format!("Failed to create autostart directory: {e}"))?;
@@ -500,5 +517,26 @@ mod tests {
     #[test]
     fn is_autostart_enabled_does_not_panic() {
         let _ = is_autostart_enabled();
+    }
+
+    #[test]
+    fn validate_autostart_exe_rejects_relative_and_control_chars() {
+        assert!(validate_autostart_exe(Path::new("")).is_err());
+        assert!(validate_autostart_exe(Path::new("   ")).is_err());
+        assert!(validate_autostart_exe(Path::new("adm-gui")).is_err());
+        #[cfg(windows)]
+        {
+            assert!(validate_autostart_exe(Path::new(r"C:\Arham\adm-gui.exe")).is_ok());
+            assert!(validate_autostart_exe(Path::new("C:\\Arham\\adm\ngui.exe")).is_err());
+            assert!(validate_autostart_exe(Path::new("C:\\Arham\\adm\rgui.exe")).is_err());
+            assert!(validate_autostart_exe(Path::new("C:\\Arham\\adm\0gui.exe")).is_err());
+        }
+        #[cfg(unix)]
+        {
+            assert!(validate_autostart_exe(Path::new("/usr/bin/adm-gui")).is_ok());
+            assert!(validate_autostart_exe(Path::new("/usr/bin/adm\ngui")).is_err());
+            assert!(validate_autostart_exe(Path::new("/usr/bin/adm\rgui")).is_err());
+            assert!(validate_autostart_exe(Path::new("/usr/bin/adm\0gui")).is_err());
+        }
     }
 }

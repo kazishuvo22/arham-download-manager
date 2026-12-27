@@ -237,6 +237,10 @@ fn handle_browser_message(endpoint_path: &Path, msg: BrowserMessage) -> serde_js
             "type": "batch_enqueued",
             "downloadIds": download_ids,
         }),
+        Ok(IpcResponse::Focused) => json!({
+            "ok": true,
+            "type": "focused",
+        }),
         Ok(IpcResponse::Error { message }) => json!({
             "ok": false,
             "error": message,

@@ -1,6 +1,6 @@
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
-use std::io::{BufRead, BufReader, Write as StdWrite};
+use std::io::{BufRead, BufReader, Read, Write as StdWrite};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader as AsyncBufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader as AsyncBufReader};
 use tokio::net::{TcpListener, TcpStream as AsyncTcpStream};
 use tokio::runtime::Handle;
 use tokio::sync::mpsc;
@@ -20,6 +20,7 @@ use crate::probe::extract_filename;
 use crate::queue::DownloadManager;
 
 const IPC_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_IPC_LINE_BYTES: usize = 256 * 1024;
 
 /// Connection descriptor persisted so `adm-native-host` can authenticate to `adm-gui`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +43,7 @@ pub struct IpcEnvelope {
 pub enum IpcRequest {
     Ping,
     Status,
+    FocusMain,
     Enqueue {
         url: String,
         #[serde(default)]
@@ -92,6 +94,7 @@ pub enum IpcResponse {
         total_downloads: usize,
         aggregate_speed_bps: f64,
     },
+    Focused,
     Error {
         message: String,
     },
@@ -185,6 +188,32 @@ impl IpcServer {
         prompt_enabled: Option<Arc<AtomicBool>>,
         on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Self> {
+        Self::start_with_focus(
+            manager,
+            default_dir,
+            endpoint_path,
+            rt,
+            notify_tx,
+            incoming_tx,
+            prompt_enabled,
+            None,
+            on_wake,
+        )
+    }
+
+    /// Starts the IPC server with confirmation, focus, and wake channels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_with_focus(
+        manager: DownloadManager,
+        default_dir: PathBuf,
+        endpoint_path: PathBuf,
+        rt: &Handle,
+        notify_tx: Option<mpsc::UnboundedSender<String>>,
+        incoming_tx: Option<mpsc::UnboundedSender<IncomingDownload>>,
+        prompt_enabled: Option<Arc<AtomicBool>>,
+        focus_tx: Option<mpsc::UnboundedSender<()>>,
+        on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Result<Self> {
         let std_listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         std_listener.set_nonblocking(true)?;
         let port = std_listener.local_addr()?.port();
@@ -213,11 +242,21 @@ impl IpcServer {
                 let notify = notify_tx.clone();
                 let incoming = incoming_tx.clone();
                 let prompt_flag = prompt_enabled.clone();
+                let focus = focus_tx.clone();
                 let wake = on_wake.clone();
                 tokio::spawn(async move {
-                    let _ =
-                        handle_client(stream, mgr, dir, &tok, notify, incoming, prompt_flag, wake)
-                            .await;
+                    let _ = handle_client(
+                        stream,
+                        mgr,
+                        dir,
+                        &tok,
+                        notify,
+                        incoming,
+                        prompt_flag,
+                        focus,
+                        wake,
+                    )
+                    .await;
                 });
             }
         });
@@ -262,18 +301,15 @@ async fn handle_client(
     notify_tx: Option<mpsc::UnboundedSender<String>>,
     incoming_tx: Option<mpsc::UnboundedSender<IncomingDownload>>,
     prompt_enabled: Option<Arc<AtomicBool>>,
+    focus_tx: Option<mpsc::UnboundedSender<()>>,
     on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 ) -> std::io::Result<()> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = AsyncBufReader::new(read_half);
-    let mut line = String::new();
 
-    let n = tokio::time::timeout(IPC_TIMEOUT, reader.read_line(&mut line))
-        .await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "IPC read timeout"))??;
-    if n == 0 {
+    let Some(line) = read_bounded_line(&mut reader, MAX_IPC_LINE_BYTES).await? else {
         return Ok(());
-    }
+    };
 
     let response = match serde_json::from_str::<IpcEnvelope>(&line) {
         Ok(env) => {
@@ -289,6 +325,7 @@ async fn handle_client(
                     notify_tx.as_ref(),
                     incoming_tx.as_ref(),
                     prompt_enabled.as_deref(),
+                    focus_tx.as_ref(),
                     on_wake.as_deref(),
                 )
             }
@@ -306,6 +343,7 @@ async fn handle_client(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn dispatch_request(
     req: IpcRequest,
     manager: &DownloadManager,
@@ -313,6 +351,7 @@ fn dispatch_request(
     notify_tx: Option<&mpsc::UnboundedSender<String>>,
     incoming_tx: Option<&mpsc::UnboundedSender<IncomingDownload>>,
     prompt_enabled: Option<&AtomicBool>,
+    focus_tx: Option<&mpsc::UnboundedSender<()>>,
     on_wake: Option<&(dyn Fn() + Send + Sync)>,
 ) -> IpcResponse {
     match req {
@@ -325,6 +364,15 @@ fn dispatch_request(
             total_downloads: manager.list_items().len(),
             aggregate_speed_bps: manager.aggregate_speed_bps(),
         },
+        IpcRequest::FocusMain => {
+            if let Some(tx) = focus_tx {
+                let _ = tx.send(());
+            }
+            if let Some(wake) = on_wake {
+                wake();
+            }
+            IpcResponse::Focused
+        }
         IpcRequest::Enqueue {
             url,
             filename,
@@ -488,10 +536,10 @@ impl IpcClient {
         write_half.flush().await?;
 
         let mut reader = AsyncBufReader::new(read_half);
-        let mut line = String::new();
-        tokio::time::timeout(IPC_TIMEOUT, reader.read_line(&mut line))
+        let line = read_bounded_line(&mut reader, MAX_IPC_LINE_BYTES)
             .await
-            .map_err(|_| AdmError::InvalidConfig("IPC response timeout".into()))??;
+            .map_err(|e| AdmError::InvalidConfig(format!("IPC read error: {e}")))?
+            .ok_or_else(|| AdmError::InvalidConfig("IPC server closed connection".into()))?;
 
         serde_json::from_str::<IpcResponse>(&line)
             .map_err(|e| AdmError::InvalidConfig(format!("IPC invalid response: {e}")))
@@ -516,12 +564,49 @@ impl IpcClient {
         stream.flush()?;
 
         let mut reader = BufReader::new(stream);
-        let mut line = String::new();
-        reader.read_line(&mut line)?;
+        let line = read_bounded_line_sync(&mut reader, MAX_IPC_LINE_BYTES)?;
 
         serde_json::from_str::<IpcResponse>(&line)
             .map_err(|e| AdmError::InvalidConfig(format!("IPC invalid response: {e}")))
     }
+}
+
+async fn read_bounded_line<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut AsyncBufReader<R>,
+    max_bytes: usize,
+) -> std::io::Result<Option<String>> {
+    let mut line = String::new();
+    let n = tokio::time::timeout(
+        IPC_TIMEOUT,
+        reader.take((max_bytes + 1) as u64).read_line(&mut line),
+    )
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "IPC read timeout"))??;
+    if n == 0 {
+        return Ok(None);
+    }
+    if line.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "IPC frame exceeds maximum allowed size",
+        ));
+    }
+    Ok(Some(line))
+}
+
+fn read_bounded_line_sync(
+    reader: &mut BufReader<TcpStream>,
+    max_bytes: usize,
+) -> std::io::Result<String> {
+    let mut line = String::new();
+    reader.take((max_bytes + 1) as u64).read_line(&mut line)?;
+    if line.len() > max_bytes {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "IPC frame exceeds maximum allowed size",
+        ));
+    }
+    Ok(line)
 }
 
 pub fn read_endpoint(path: &Path) -> Result<IpcEndpoint> {
@@ -539,11 +624,21 @@ fn write_endpoint_atomic(path: &Path, endpoint: &IpcEndpoint) -> Result<()> {
     let tmp = path.with_extension("json.tmp");
     let data = serde_json::to_vec_pretty(endpoint)
         .map_err(|e| AdmError::InvalidConfig(format!("failed to serialize endpoint: {e}")))?;
-    std::fs::write(&tmp, data)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        file.write_all(&data)?;
+        file.flush()?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&tmp, data)?;
     }
     #[cfg(windows)]
     if path.exists() {
