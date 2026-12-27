@@ -10,6 +10,7 @@ use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke};
 use crate::theme::{input_margin, Palette};
 use crate::ui::format::{format_bytes, parse_rate};
 use crate::ui::icons::{icon_button, paint_icon, primary_icon_button, IconKind};
+use crate::ui::markdown::show_markdown;
 
 /// State for the Add Single URL modal dialog.
 pub struct AddUrlDialog {
@@ -807,141 +808,6 @@ pub fn show_remove_confirm(
     action
 }
 
-/// Completed download entry queued for the completion popup.
-#[derive(Debug, Clone)]
-pub struct CompletedNotification {
-    pub id: String,
-    pub filename: String,
-    pub file_path: PathBuf,
-    pub total_bytes: u64,
-}
-
-/// Action emitted by the Download Complete popup dialog.
-pub enum CompletePopupAction {
-    OpenFile(PathBuf),
-    OpenInExplorer(PathBuf),
-    Dismiss,
-    DismissAll,
-}
-
-pub fn show_download_complete(
-    ctx: &egui::Context,
-    queue: &VecDeque<CompletedNotification>,
-    pal: Palette,
-) -> Option<CompletePopupAction> {
-    let item = queue.front()?;
-    let mut action = None;
-    let mut keep_open = true;
-
-    let title = if queue.len() > 1 {
-        format!("Download Complete (1 of {})", queue.len())
-    } else {
-        "Download Complete".into()
-    };
-
-    let screen = ctx.screen_rect().size();
-
-    egui::Window::new(title)
-        .id(egui::Id::new("adm_download_complete_popup"))
-        .open(&mut keep_open)
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .default_width(450.0)
-        .max_size(screen - egui::Vec2::splat(24.0))
-        .show(ctx, |ui| {
-            egui::ScrollArea::both()
-                .id_salt("complete_popup_body_scroll")
-                .max_height((screen.y - 160.0).max(120.0))
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    egui::Frame::NONE
-                        .fill(pal.surface_alt)
-                        .stroke(Stroke::new(1.0_f32, pal.border))
-                        .corner_radius(8)
-                        .inner_margin(egui::Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                let (badge, _) = ui.allocate_exact_size(
-                                    egui::Vec2::splat(36.0),
-                                    egui::Sense::hover(),
-                                );
-                                let tint = Color32::from_rgba_unmultiplied(
-                                    pal.completed_seg.r(),
-                                    pal.completed_seg.g(),
-                                    pal.completed_seg.b(),
-                                    42,
-                                );
-                                ui.painter()
-                                    .rect_filled(badge, CornerRadius::same(10), tint);
-                                paint_icon(
-                                    ui.painter(),
-                                    badge.shrink(8.0),
-                                    IconKind::Check,
-                                    pal.completed_seg,
-                                );
-                                ui.add_space(8.0);
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(&item.filename)
-                                            .strong()
-                                            .color(pal.text_primary),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "Size: {}",
-                                            format_bytes(item.total_bytes)
-                                        ))
-                                        .small()
-                                        .color(pal.completed_seg),
-                                    );
-                                });
-                            });
-                            ui.add_space(8.0);
-                            ui.label(
-                                RichText::new(item.file_path.display().to_string())
-                                    .small()
-                                    .color(pal.text_muted),
-                            );
-                        });
-                });
-
-            ui.add_space(12.0);
-            ui.separator();
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if primary_icon_button(ui, IconKind::External, "Open File", true, pal).clicked() {
-                    action = Some(CompletePopupAction::OpenFile(item.file_path.clone()));
-                }
-                let explorer_label = if cfg!(windows) {
-                    "Open in Explorer"
-                } else if cfg!(target_os = "macos") {
-                    "Reveal in Finder"
-                } else {
-                    "Open Folder"
-                };
-                if icon_button(ui, IconKind::Folder, explorer_label, true, pal).clicked() {
-                    action = Some(CompletePopupAction::OpenInExplorer(item.file_path.clone()));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Close").clicked() {
-                        action = Some(CompletePopupAction::Dismiss);
-                    }
-                    if queue.len() > 1 && ui.button("Close All").clicked() {
-                        action = Some(CompletePopupAction::DismissAll);
-                    }
-                });
-            });
-        });
-
-    if !keep_open && action.is_none() {
-        action = Some(CompletePopupAction::Dismiss);
-    }
-
-    action
-}
-
 /// Incoming download link awaiting user choice: Start, Download Later, or Cancel.
 pub struct IncomingDownloadPrompt {
     pub url: String,
@@ -1259,10 +1125,10 @@ pub fn show_update_dialog(
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .default_width(500.0)
+        .default_width(560.0)
         .max_size(screen - egui::Vec2::splat(24.0))
         .show(ctx, |ui| {
-            egui::ScrollArea::both()
+            egui::ScrollArea::vertical()
                 .id_salt("update_dialog_body_scroll")
                 .max_height((screen.y - 170.0).max(150.0))
                 .auto_shrink([false, true])
@@ -1323,13 +1189,10 @@ pub fn show_update_dialog(
                                 ui.set_width(ui.available_width());
                                 egui::ScrollArea::vertical()
                                     .id_salt("update_notes_scroll")
-                                    .max_height(170.0)
+                                    .max_height((screen.y - 310.0).clamp(160.0, 320.0))
+                                    .auto_shrink([false, true])
                                     .show(ui, |ui| {
-                                        ui.label(
-                                            RichText::new(update.release_notes.trim())
-                                                .small()
-                                                .color(pal.text_primary),
-                                        );
+                                        show_markdown(ui, update.release_notes.trim(), pal);
                                     });
                             });
                     }

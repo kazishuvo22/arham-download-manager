@@ -1,9 +1,12 @@
+pub mod complete_window;
 pub mod dashboard;
 pub mod dialogs;
 pub mod format;
 pub mod icons;
 pub mod inspector;
+pub mod markdown;
 pub mod mini_window;
 pub mod settings;
 pub mod sidebar;
 pub mod toolbar;
+pub mod tray_flyout;

@@ -554,7 +554,7 @@ fn render_embedded_mini(
     }
 }
 
-fn titlebar_icon_btn(
+pub(crate) fn titlebar_icon_btn(
     ui: &mut egui::Ui,
     icon: IconKind,
     tooltip: &str,
@@ -590,7 +590,7 @@ fn titlebar_icon_btn(
     resp.on_hover_text(tooltip)
 }
 
-fn handle_borderless_resize(ctx: &egui::Context) {
+pub(crate) fn handle_borderless_resize(ctx: &egui::Context) {
     let screen = ctx.screen_rect();
     let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else {
         return;
@@ -916,7 +916,7 @@ fn segment_color(state: SegmentState, pal: Palette) -> Color32 {
     }
 }
 
-fn truncate_middle(s: &str, max_chars: usize) -> String {
+pub(crate) fn truncate_middle(s: &str, max_chars: usize) -> String {
     let len = s.chars().count();
     if len <= max_chars || max_chars < 6 {
         return s.to_string();
@@ -963,7 +963,12 @@ fn capture_mini_hwnd(exclude_hwnds: &[isize], short_id: &str) -> Option<isize> {
                     ctx.exact = hwnd;
                     return 0;
                 }
-                if ctx.fallback == 0 && IsWindowVisible(hwnd) != 0 && title.contains("Arham") {
+                if ctx.fallback == 0
+                    && IsWindowVisible(hwnd) != 0
+                    && title.contains("Arham")
+                    && !title.contains("Download Complete")
+                    && !title.contains("Active Downloads")
+                {
                     ctx.fallback = hwnd;
                 }
             }

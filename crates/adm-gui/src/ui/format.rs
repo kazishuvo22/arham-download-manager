@@ -103,21 +103,126 @@ pub fn open_file(path: &Path) {
     }
 }
 
+#[cfg(any(windows, test))]
+fn normalize_windows_path_str(raw: &str) -> String {
+    let stripped = if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.to_string()
+    };
+    stripped.replace('/', r"\")
+}
+
+#[cfg(any(windows, test))]
+fn format_explorer_select_raw_arg(clean_path: &str) -> String {
+    format!("/select,\"{}\"", clean_path.replace('"', ""))
+}
+
+#[cfg(windows)]
+fn resolve_windows_explorer_path(path: &Path) -> String {
+    let resolved = if path.exists() {
+        std::fs::canonicalize(path).unwrap_or_else(|_| {
+            if path.is_relative() {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(path))
+                    .unwrap_or_else(|_| path.to_path_buf())
+            } else {
+                path.to_path_buf()
+            }
+        })
+    } else if path.is_relative() {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+    normalize_windows_path_str(&resolved.to_string_lossy())
+}
+
+#[cfg(windows)]
+fn reveal_file_in_windows_explorer(clean_path: String) {
+    std::thread::spawn(move || {
+        use std::ffi::c_void;
+        use std::os::windows::process::CommandExt;
+
+        const COINIT_APARTMENTTHREADED: u32 = 0x2;
+
+        #[link(name = "ole32")]
+        extern "system" {
+            fn CoInitializeEx(pv_reserved: *const c_void, dw_co_init: u32) -> i32;
+            fn CoUninitialize();
+        }
+
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ILCreateFromPathW(psz_path: *const u16) -> *mut c_void;
+            fn ILFree(pidl: *mut c_void);
+            fn SHOpenFolderAndSelectItems(
+                pidl_folder: *const c_void,
+                cidl: u32,
+                apidl: *const *const c_void,
+                dw_flags: u32,
+            ) -> i32;
+        }
+
+        let wide: Vec<u16> = clean_path.encode_utf16().chain(Some(0)).collect();
+        let mut selected = false;
+
+        // Safety: `wide` is null-terminated UTF-16 valid for the call duration, and any non-null
+        // PIDL returned by `ILCreateFromPathW` is released with `ILFree`.
+        unsafe {
+            let co_hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED);
+            let should_uninit = co_hr >= 0;
+
+            let pidl = ILCreateFromPathW(wide.as_ptr());
+            if !pidl.is_null() {
+                let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+                ILFree(pidl);
+                selected = hr >= 0;
+            }
+
+            if should_uninit {
+                CoUninitialize();
+            }
+        }
+
+        if !selected {
+            let _ = std::process::Command::new("explorer.exe")
+                .raw_arg(format_explorer_select_raw_arg(&clean_path))
+                .spawn();
+        }
+    });
+}
+
 /// Opens the containing folder and highlights the file when supported by the OS.
 pub fn open_containing_folder(path: &Path) {
     #[cfg(windows)]
     {
-        if path.exists() {
-            let _ = std::process::Command::new("explorer")
-                .arg(format!("/select,{}", path.display()))
+        if path.is_dir() {
+            let clean_dir = resolve_windows_explorer_path(path);
+            let _ = std::process::Command::new("explorer.exe")
+                .arg(&clean_dir)
                 .spawn();
+        } else if path.exists() {
+            let clean_path = resolve_windows_explorer_path(path);
+            reveal_file_in_windows_explorer(clean_path);
         } else if let Some(parent) = path.parent() {
-            let _ = std::process::Command::new("explorer").arg(parent).spawn();
+            if parent.exists() {
+                let clean_parent = resolve_windows_explorer_path(parent);
+                let _ = std::process::Command::new("explorer.exe")
+                    .arg(&clean_parent)
+                    .spawn();
+            }
         }
     }
     #[cfg(target_os = "macos")]
     {
-        if path.exists() {
+        if path.is_dir() {
+            let _ = std::process::Command::new("open").arg(path).spawn();
+        } else if path.exists() {
             let _ = std::process::Command::new("open")
                 .args(["-R", &path.to_string_lossy()])
                 .spawn();
@@ -133,5 +238,38 @@ pub fn open_containing_folder(path: &Path) {
             path.parent().unwrap_or(path)
         };
         let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_windows_path_strips_verbatim_and_converts_slashes() {
+        assert_eq!(
+            normalize_windows_path_str(r"\\?\C:\Users\Test User\Downloads/movie file.mkv"),
+            r"C:\Users\Test User\Downloads\movie file.mkv"
+        );
+        assert_eq!(
+            normalize_windows_path_str(r"\\?\UNC\server\share/dir/file.zip"),
+            r"\\server\share\dir\file.zip"
+        );
+        assert_eq!(
+            normalize_windows_path_str(r"D:/Files/Archive 1.tar.gz"),
+            r"D:\Files\Archive 1.tar.gz"
+        );
+    }
+
+    #[test]
+    fn explorer_select_raw_arg_quotes_only_path() {
+        assert_eq!(
+            format_explorer_select_raw_arg(r"C:\Users\Test User\Downloads\My File (1).mkv"),
+            r#"/select,"C:\Users\Test User\Downloads\My File (1).mkv""#
+        );
+        assert_eq!(
+            format_explorer_select_raw_arg(r#"C:\Dir\"Quoted".zip"#),
+            r#"/select,"C:\Dir\Quoted.zip""#
+        );
     }
 }

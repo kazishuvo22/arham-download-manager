@@ -23,16 +23,20 @@ use crate::icon::generate_app_icon_rgba;
 use crate::prefs::{AppearanceSettings, GuiPrefs};
 use crate::theme::{apply_theme, Palette, ThemeMode};
 use crate::tray::{TrayAction, TrayController};
+use crate::ui::complete_window::{
+    self, complete_viewport_id_for, CompleteSharedState, CompletedNotification,
+};
 use crate::ui::dashboard::{self, RowAction};
 use crate::ui::dialogs::{
-    self, AddUrlAction, AddUrlDialog, BatchDialog, CompletePopupAction, CompletedNotification,
-    ExtensionSetupAction, ExtensionSetupDialog, IncomingDownloadAction, IncomingDownloadPrompt,
-    RemoveConfirmAction, RemoveConfirmDialog, UpdateDialog, UpdateDialogAction, UpdateDialogState,
+    self, AddUrlAction, AddUrlDialog, BatchDialog, ExtensionSetupAction, ExtensionSetupDialog,
+    IncomingDownloadAction, IncomingDownloadPrompt, RemoveConfirmAction, RemoveConfirmDialog,
+    UpdateDialog, UpdateDialogAction, UpdateDialogState,
 };
 use crate::ui::format::{open_containing_folder, open_file};
 use crate::ui::inspector::{self, InspectorAction};
 use crate::ui::mini_window::{self, mini_viewport_id_for, MiniSharedState};
 use crate::ui::settings::{self, SettingsAction, SettingsDialog, SettingsTab};
+use crate::ui::tray_flyout::{self, tray_flyout_viewport_id, TrayFlyoutAction, TrayFlyoutState};
 use crate::ui::{sidebar, toolbar};
 
 /// High-level download status filter shown in the left sidebar.
@@ -66,7 +70,8 @@ pub struct AdmApp {
     pub primary_selected_id: Option<String>,
     known_completed_ids: HashSet<String>,
     known_active_ids: HashSet<String>,
-    completed_popups: VecDeque<CompletedNotification>,
+    complete_shared: Arc<Mutex<CompleteSharedState>>,
+    flyout_shared: Arc<Mutex<TrayFlyoutState>>,
     incoming_popups: VecDeque<IncomingDownloadPrompt>,
     app_icon: Arc<egui::IconData>,
     main_hwnd: Option<isize>,
@@ -135,6 +140,8 @@ impl AdmApp {
         let native_hwnd = extract_native_hwnd(cc);
         let initial_pal = Palette::from_appearance(&appearance);
         let mini_shared = Arc::new(Mutex::new(MiniSharedState::new(initial_pal)));
+        let complete_shared = Arc::new(Mutex::new(CompleteSharedState::new(initial_pal)));
+        let flyout_shared = Arc::new(Mutex::new(TrayFlyoutState::new(initial_pal)));
         let tray = TrayController::try_new(
             cc.egui_ctx.clone(),
             manager.clone(),
@@ -232,7 +239,8 @@ impl AdmApp {
             selected_ids: BTreeSet::new(),
             primary_selected_id: None,
             known_completed_ids,
-            completed_popups: VecDeque::new(),
+            complete_shared,
+            flyout_shared,
             incoming_popups: VecDeque::new(),
             status_filter: StatusFilter::All,
             category_filter: FileCategory::All,
@@ -465,7 +473,9 @@ impl AdmApp {
                 self.primary_selected_id = self.selected_ids.iter().next().cloned();
             }
             self.known_completed_ids.remove(id);
-            self.completed_popups.retain(|n| &n.id != id);
+            if let Ok(mut s) = self.complete_shared.lock() {
+                s.dismiss(id);
+            }
             let _ = self.manager.remove(id, delete_from_disk);
         }
         let count = ids.len();
@@ -591,6 +601,14 @@ impl AdmApp {
                         self.open_mini_window(ctx, id);
                     }
                 }
+                TrayAction::ToggleMiniFlyout(phys_pos) => {
+                    let ppp = ctx.pixels_per_point().max(1.0);
+                    let click_logical =
+                        phys_pos.map(|(x, y)| egui::pos2((x as f32) / ppp, (y as f32) / ppp));
+                    if let Ok(mut s) = self.flyout_shared.lock() {
+                        s.toggle_at(click_logical, Instant::now());
+                    }
+                }
                 TrayAction::PauseAll => self.manager.pause_all(),
                 TrayAction::ResumeAll => self.manager.resume_all(),
                 TrayAction::Quit => {
@@ -702,6 +720,42 @@ impl eframe::App for AdmApp {
             tray.sync_progress(&all_items, aggregate_speed, self.appearance.accent_rgb);
         }
 
+        if let Ok(mut s) = self.complete_shared.lock() {
+            s.palette = pal;
+        }
+        let flyout_action = if let Ok(mut s) = self.flyout_shared.lock() {
+            s.palette = pal;
+            if active_count == 0 && s.visible {
+                s.close(Instant::now());
+            }
+            s.pending_action.take()
+        } else {
+            None
+        };
+        if let Some(act) = flyout_action {
+            match act {
+                TrayFlyoutAction::OpenMini(id) => {
+                    let exists = all_items
+                        .iter()
+                        .any(|i| i.id == id && i.status != adm_core::DownloadStatus::Completed);
+                    if exists {
+                        self.open_mini_window(ctx, id);
+                    }
+                }
+                TrayFlyoutAction::ShowAllMini => {
+                    let active_ids: Vec<String> = all_items
+                        .iter()
+                        .filter(|i| i.status == adm_core::DownloadStatus::Active)
+                        .map(|i| i.id.clone())
+                        .collect();
+                    for id in active_ids {
+                        self.open_mini_window(ctx, id);
+                    }
+                }
+                TrayFlyoutAction::ShowMain => self.show_main_window(ctx),
+                TrayFlyoutAction::PauseAll => self.manager.pause_all(),
+            }
+        }
         // Sync palette & drain any restart/show-main triggers emitted by deferred mini windows.
         let mut mini_restarted = Vec::new();
         let mut shown_from_mini = false;
@@ -776,17 +830,27 @@ impl eframe::App for AdmApp {
                 .iter()
                 .any(|i| &i.id == id && i.status == adm_core::DownloadStatus::Completed)
         });
+        if let Ok(mut s) = self.complete_shared.lock() {
+            s.retain_completed(|id| {
+                all_items
+                    .iter()
+                    .any(|i| i.id == id && i.status == adm_core::DownloadStatus::Completed)
+            });
+        }
+        let mut newly_opened_complete_ids = Vec::new();
         for item in &all_items {
             if item.status == adm_core::DownloadStatus::Completed
                 && self.known_completed_ids.insert(item.id.clone())
             {
-                self.completed_popups.push_back(CompletedNotification {
-                    id: item.id.clone(),
-                    filename: item.filename.clone(),
-                    file_path: item.file_path.clone(),
-                    total_bytes: item.total_bytes.unwrap_or(item.downloaded_bytes),
-                });
-                self.show_main_window(ctx);
+                if let Ok(mut s) = self.complete_shared.lock() {
+                    s.open(CompletedNotification {
+                        id: item.id.clone(),
+                        filename: item.filename.clone(),
+                        file_path: item.file_path.clone(),
+                        total_bytes: item.total_bytes.unwrap_or(item.downloaded_bytes),
+                    });
+                }
+                newly_opened_complete_ids.push(item.id.clone());
             }
         }
 
@@ -1328,26 +1392,6 @@ impl eframe::App for AdmApp {
             }
         }
 
-        if let Some(done_action) = dialogs::show_download_complete(ctx, &self.completed_popups, pal)
-        {
-            match done_action {
-                CompletePopupAction::OpenFile(path) => {
-                    open_file(&path);
-                    self.completed_popups.pop_front();
-                }
-                CompletePopupAction::OpenInExplorer(path) => {
-                    open_containing_folder(&path);
-                    self.completed_popups.pop_front();
-                }
-                CompletePopupAction::Dismiss => {
-                    self.completed_popups.pop_front();
-                }
-                CompletePopupAction::DismissAll => {
-                    self.completed_popups.clear();
-                }
-            }
-        }
-
         if let Some(incoming_action) =
             dialogs::show_incoming_download(ctx, &mut self.incoming_popups, pal)
         {
@@ -1557,7 +1601,78 @@ impl eframe::App for AdmApp {
             }
         }
 
-        if any_mini_unrendered
+        // Register independent per-file completion popups as deferred OS viewports so each
+        // completed file opens its own box without showing or waking the main window.
+        let visible_complete_ids: Vec<(String, usize, bool)> = self
+            .complete_shared
+            .lock()
+            .map(|s| {
+                s.slots
+                    .iter()
+                    .map(|(id, slot)| (id.clone(), slot.slot_index, slot.rendered_once))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let monitor_size = ctx.input(|i| i.viewport().monitor_size);
+        let mut any_complete_unrendered = false;
+        for (id, slot_index, rendered_once) in &visible_complete_ids {
+            complete_window::ensure_complete_viewport_for(
+                ctx,
+                id.clone(),
+                *slot_index,
+                monitor_size,
+                Arc::clone(&self.complete_shared),
+                &self.app_icon,
+                self.main_hwnd,
+            );
+            let vp = complete_viewport_id_for(id);
+            if newly_opened_complete_ids.contains(id) {
+                ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Focus);
+            }
+            if !rendered_once {
+                any_complete_unrendered = true;
+                ctx.request_repaint_of(vp);
+            }
+        }
+
+        // Register the live-updating Active Downloads tray flyout when open.
+        let (flyout_visible, flyout_rendered_once, flyout_just_opened) = self
+            .flyout_shared
+            .lock()
+            .map(|mut s| {
+                let jo = s.just_opened;
+                s.just_opened = false;
+                (s.visible, s.rendered_once, jo)
+            })
+            .unwrap_or((false, false, false));
+        let mut any_flyout_unrendered = false;
+        if flyout_visible {
+            tray_flyout::ensure_tray_flyout_viewport(
+                ctx,
+                active_count,
+                monitor_size,
+                Arc::clone(&self.flyout_shared),
+                self.manager.clone(),
+                &self.app_icon,
+                self.main_hwnd,
+            );
+            let fvp = tray_flyout_viewport_id();
+            if flyout_just_opened {
+                ctx.send_viewport_cmd_to(fvp, egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd_to(fvp, egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd_to(fvp, egui::ViewportCommand::Focus);
+            }
+            if !flyout_rendered_once {
+                any_flyout_unrendered = true;
+                ctx.request_repaint_of(fvp);
+            }
+        }
+
+        let any_secondary_unrendered =
+            any_mini_unrendered || any_complete_unrendered || any_flyout_unrendered;
+        if any_secondary_unrendered
             && (self.main_hidden_in_tray || !crate::tray::is_native_window_visible(self.main_hwnd))
             && !self.hidden_kick_pending.swap(true, Ordering::SeqCst)
         {
@@ -1575,10 +1690,11 @@ impl eframe::App for AdmApp {
         let mini_visible = !visible_mini_ids.is_empty();
         let incoming_probing = self.incoming_popups.front().is_some_and(|p| p.probing);
         let updating = self.update_progress_rx.is_some() || self.update_check_rx.is_some();
-        let interval = if any_mini_unrendered {
+        let interval = if any_secondary_unrendered {
             Duration::from_millis(33)
         } else if active_count > 0
             || mini_visible
+            || flyout_visible
             || self.add_dialog.probing
             || incoming_probing
             || updating

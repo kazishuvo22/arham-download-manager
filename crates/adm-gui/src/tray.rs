@@ -26,11 +26,12 @@ const MINI_PAUSE_ALL_ID: &str = "adm_mini_pause_all";
 const MINI_DL_PREFIX: &str = "adm_mini_dl:";
 
 /// Action emitted by either the main system tray icon or the separate download progress tray icon.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum TrayAction {
     Show,
     ShowMini(String),
     ShowAllMini,
+    ToggleMiniFlyout(Option<(f64, f64)>),
     PauseAll,
     ResumeAll,
     Quit,
@@ -319,11 +320,14 @@ pub fn nudge_hidden_window_repaint(hwnd: Option<isize>) {
 
 struct MiniTrayHandle {
     tray: TrayIcon,
+    #[cfg(target_os = "linux")]
     menu: Menu,
+    #[cfg(target_os = "linux")]
+    entry_items: Vec<MenuItem>,
+    #[cfg(target_os = "linux")]
+    last_entry_ids: Vec<String>,
     last_tooltip: String,
     last_icon_key: Option<(u8, [u8; 3])>,
-    last_entries: Vec<(String, String)>,
-    last_menu_on_left_click: bool,
 }
 
 fn sync_mini_tray(
@@ -339,31 +343,40 @@ fn sync_mini_tray(
     };
 
     mini_active_count.store(snap.active_count, Ordering::Relaxed);
-    let menu_on_left = snap.active_count > 1;
 
     if mini_handle.is_none() {
-        let menu = Menu::new();
         let (rgba, w, h) = generate_progress_tray_icon_rgba(snap.percent, accent_rgb);
         let Ok(icon) = Icon::from_rgba(rgba, w, h) else {
             return;
         };
-        let Ok(tray) = TrayIconBuilder::new()
+        #[cfg(target_os = "linux")]
+        let menu = Menu::new();
+        #[cfg(target_os = "linux")]
+        let builder = TrayIconBuilder::new()
             .with_id(MINI_TRAY_ID)
             .with_menu(Box::new(menu.clone()))
-            .with_menu_on_left_click(menu_on_left)
+            .with_menu_on_left_click(true)
             .with_tooltip(&snap.tooltip)
-            .with_icon(icon)
-            .build()
-        else {
+            .with_icon(icon);
+        #[cfg(not(target_os = "linux"))]
+        let builder = TrayIconBuilder::new()
+            .with_id(MINI_TRAY_ID)
+            .with_menu_on_left_click(false)
+            .with_tooltip(&snap.tooltip)
+            .with_icon(icon);
+        let Ok(tray) = builder.build() else {
             return;
         };
         *mini_handle = Some(MiniTrayHandle {
             tray,
+            #[cfg(target_os = "linux")]
             menu,
+            #[cfg(target_os = "linux")]
+            entry_items: Vec::new(),
+            #[cfg(target_os = "linux")]
+            last_entry_ids: Vec::new(),
             last_tooltip: snap.tooltip.clone(),
             last_icon_key: Some((snap.percent, accent_rgb)),
-            last_entries: Vec::new(),
-            last_menu_on_left_click: menu_on_left,
         });
     }
 
@@ -385,37 +398,37 @@ fn sync_mini_tray(
         handle.last_icon_key = next_icon_key;
     }
 
-    if handle.last_menu_on_left_click != menu_on_left {
-        handle.tray.set_show_menu_on_left_click(menu_on_left);
-        handle.last_menu_on_left_click = menu_on_left;
-    }
-
-    let next_entries: Vec<(String, String)> = snap
-        .entries
-        .iter()
-        .map(|e| (e.id.clone(), e.label.clone()))
-        .collect();
-    if handle.last_entries != next_entries {
-        while handle.menu.remove_at(0).is_some() {}
-        for entry in &snap.entries {
-            let item = MenuItem::with_id(
-                format!("{MINI_DL_PREFIX}{}", entry.id),
-                &entry.label,
-                true,
-                None,
-            );
-            let _ = handle.menu.append(&item);
+    #[cfg(target_os = "linux")]
+    {
+        let next_ids: Vec<String> = snap.entries.iter().map(|e| e.id.clone()).collect();
+        if handle.last_entry_ids == next_ids && !handle.entry_items.is_empty() {
+            for (item, entry) in handle.entry_items.iter().zip(snap.entries.iter()) {
+                item.set_text(&entry.label);
+            }
+        } else {
+            while handle.menu.remove_at(0).is_some() {}
+            handle.entry_items.clear();
+            for entry in &snap.entries {
+                let item = MenuItem::with_id(
+                    format!("{MINI_DL_PREFIX}{}", entry.id),
+                    &entry.label,
+                    true,
+                    None,
+                );
+                let _ = handle.menu.append(&item);
+                handle.entry_items.push(item);
+            }
+            let _ = handle.menu.append(&PredefinedMenuItem::separator());
+            if snap.active_count > 1 {
+                let show_all = MenuItem::with_id(MINI_SHOW_ALL_ID, "Show All", true, None);
+                let _ = handle.menu.append(&show_all);
+            }
+            let show_main = MenuItem::with_id(MINI_SHOW_MAIN_ID, "Show Main Window", true, None);
+            let pause_all = MenuItem::with_id(MINI_PAUSE_ALL_ID, "Pause All", true, None);
+            let _ = handle.menu.append(&show_main);
+            let _ = handle.menu.append(&pause_all);
+            handle.last_entry_ids = next_ids;
         }
-        let _ = handle.menu.append(&PredefinedMenuItem::separator());
-        if snap.active_count > 1 {
-            let show_all = MenuItem::with_id(MINI_SHOW_ALL_ID, "Show All", true, None);
-            let _ = handle.menu.append(&show_all);
-        }
-        let show_main = MenuItem::with_id(MINI_SHOW_MAIN_ID, "Show Main Window", true, None);
-        let pause_all = MenuItem::with_id(MINI_PAUSE_ALL_ID, "Pause All", true, None);
-        let _ = handle.menu.append(&show_main);
-        let _ = handle.menu.append(&pause_all);
-        handle.last_entries = next_entries;
     }
 }
 
@@ -621,24 +634,30 @@ fn build_main_tray_and_handlers(
     let icon_manager = manager;
     let icon_mini_shared = mini_shared;
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-        let (tray_id, is_left_trigger) = match event {
+        let (tray_id, is_left, is_right, pos) = match event {
             TrayIconEvent::Click {
                 id,
+                position,
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 ..
-            } => (id, true),
+            } => (id, true, false, Some((position.x, position.y))),
+            TrayIconEvent::Click {
+                id,
+                position,
+                button: MouseButton::Right,
+                button_state: MouseButtonState::Up,
+                ..
+            } => (id, false, true, Some((position.x, position.y))),
             TrayIconEvent::DoubleClick {
                 id,
+                position,
                 button: MouseButton::Left,
                 ..
-            } => (id, true),
+            } => (id, true, false, Some((position.x, position.y))),
             _ => return,
         };
-        if !is_left_trigger {
-            return;
-        }
-        if tray_id.as_ref() == MAIN_TRAY_ID {
+        if tray_id.as_ref() == MAIN_TRAY_ID && is_left {
             restore_native_window(main_hwnd);
             let _ = icon_tx.send(TrayAction::Show);
             icon_ctx
@@ -649,16 +668,22 @@ fn build_main_tray_and_handlers(
             );
             icon_ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
             icon_ctx.request_repaint_of(egui::ViewportId::ROOT);
-        } else if tray_id.as_ref() == MINI_TRAY_ID && mini_active_count.load(Ordering::Relaxed) == 1
-        {
-            open_mini_from_tray(
-                &icon_ctx,
-                &icon_manager,
-                &icon_mini_shared,
-                main_hwnd,
-                None,
-                &icon_tx,
-            );
+        } else if tray_id.as_ref() == MINI_TRAY_ID {
+            let active_count = mini_active_count.load(Ordering::Relaxed);
+            if is_left && active_count == 1 {
+                open_mini_from_tray(
+                    &icon_ctx,
+                    &icon_manager,
+                    &icon_mini_shared,
+                    main_hwnd,
+                    None,
+                    &icon_tx,
+                );
+            } else if (is_left && active_count > 1) || (is_right && active_count >= 1) {
+                let _ = icon_tx.send(TrayAction::ToggleMiniFlyout(pos));
+                nudge_hidden_window_repaint(main_hwnd);
+                icon_ctx.request_repaint_of(egui::ViewportId::ROOT);
+            }
         }
     }));
 
@@ -936,8 +961,8 @@ fn run_windows_tray_loop(
             }
         }
         if newly_completed || newly_active {
-            // Wake the hidden UI loop without showing Main Window; `AdmApp::update` decides
-            // whether to restore Main Window (completion) or open a mini progress window.
+            // Wake the hidden UI loop without showing Main Window; `AdmApp::update` opens an
+            // independent completion window or mini progress window without waking Main Window.
             nudge_hidden_window_repaint(native_hwnd);
             ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
