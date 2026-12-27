@@ -1,7 +1,7 @@
 use adm_core::{DownloadStatus, ManagedDownload, SegmentState};
 use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Stroke, Vec2};
 
-use crate::theme::Palette;
+use crate::theme::{semibold_text, Palette};
 use crate::ui::format::{format_bytes, format_eta, format_speed, parse_rate};
 use crate::ui::icons::{icon_button, IconKind};
 
@@ -52,7 +52,7 @@ pub fn show(
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(&item.filename).strong().color(pal.accent));
+                        ui.label(semibold_text(&item.filename).color(pal.accent));
                         let size_text = match item.total_bytes {
                             Some(t) => format!(
                                 "{} / {}",
@@ -161,10 +161,7 @@ pub fn show(
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
                                     ui.label(
-                                        RichText::new("THROUGHPUT")
-                                            .small()
-                                            .strong()
-                                            .color(pal.text_muted),
+                                        semibold_text("THROUGHPUT").small().color(pal.text_muted),
                                     );
                                     let tp_right_id =
                                         egui::Id::new("adm_inspector_throughput_right_w");
@@ -213,12 +210,7 @@ pub fn show(
                     .corner_radius(8)
                     .inner_margin(egui::Margin::same(10))
                     .show(&mut cols[1], |ui| {
-                        ui.label(
-                            RichText::new("SEGMENTS")
-                                .small()
-                                .strong()
-                                .color(pal.text_muted),
-                        );
+                        ui.label(semibold_text("SEGMENTS").small().color(pal.text_muted));
                         ui.add_space(4.0);
                         egui::ScrollArea::both()
                             .id_salt("segments_scroll")
@@ -232,17 +224,18 @@ pub fn show(
                                     .show(ui, |ui| {
                                         for h in ["#", "Range", "Done", "State"] {
                                             ui.label(
-                                                RichText::new(h)
-                                                    .small()
-                                                    .strong()
-                                                    .color(pal.text_muted),
+                                                semibold_text(h).small().color(pal.text_muted),
                                             );
                                         }
                                         ui.end_row();
 
                                         for seg in &item.segments {
                                             let color = segment_color(seg.state, pal);
-                                            ui.label(RichText::new(format!("#{}", seg.id)).small());
+                                            ui.label(
+                                                RichText::new(format!("#{}", seg.id))
+                                                    .small()
+                                                    .monospace(),
+                                            );
                                             ui.label(
                                                 RichText::new(format!(
                                                     "{}-{}",
@@ -250,6 +243,7 @@ pub fn show(
                                                     format_bytes(seg.end)
                                                 ))
                                                 .small()
+                                                .monospace()
                                                 .color(pal.text_muted),
                                             );
                                             ui.label(
@@ -258,7 +252,8 @@ pub fn show(
                                                     format_bytes(seg.downloaded),
                                                     seg.progress_ratio() * 100.0
                                                 ))
-                                                .small(),
+                                                .small()
+                                                .monospace(),
                                             );
                                             ui.label(
                                                 RichText::new(seg.state.as_str())

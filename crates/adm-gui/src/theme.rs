@@ -105,9 +105,15 @@ pub fn input_margin() -> Margin {
     Margin::symmetric(10, 6)
 }
 
-/// Applies font sizes, button padding, corner radii, and palette colors to the `egui::Context`.
+/// Returns `RichText` styled with the active true SemiBold font family.
+pub fn semibold_text(text: impl Into<String>) -> egui::RichText {
+    egui::RichText::new(text).family(crate::fonts::semibold_family())
+}
+
+/// Applies font preset, font sizes, button padding, corner radii, and palette colors to the `egui::Context`.
 pub fn apply_theme(ctx: &egui::Context, raw_app: &AppearanceSettings) {
     let app = raw_app.sanitized();
+    crate::fonts::apply_fonts_if_changed(ctx, app.font_preset);
     let pal = Palette::from_appearance(&app);
     let mut style = (*ctx.style()).clone();
 
@@ -185,10 +191,10 @@ pub fn apply_theme(ctx: &egui::Context, raw_app: &AppearanceSettings) {
     visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, pal.accent);
     visuals.widgets.active.corner_radius = CornerRadius::same(7);
 
-    let fs = app.font_size;
+    let fs = app.font_size.round();
     style.text_styles.insert(
         TextStyle::Small,
-        FontId::new((fs * 0.85).max(10.0), FontFamily::Proportional),
+        FontId::new((fs * 0.85).round().max(11.0), FontFamily::Proportional),
     );
     style
         .text_styles
@@ -198,11 +204,11 @@ pub fn apply_theme(ctx: &egui::Context, raw_app: &AppearanceSettings) {
         .insert(TextStyle::Button, FontId::new(fs, FontFamily::Proportional));
     style.text_styles.insert(
         TextStyle::Heading,
-        FontId::new(fs * 1.35, FontFamily::Proportional),
+        FontId::new((fs * 1.28).round(), crate::fonts::semibold_family()),
     );
     style.text_styles.insert(
         TextStyle::Monospace,
-        FontId::new((fs * 0.92).max(10.0), FontFamily::Monospace),
+        FontId::new((fs - 1.0).round().max(11.0), FontFamily::Monospace),
     );
 
     style.visuals = visuals;

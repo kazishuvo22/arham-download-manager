@@ -102,6 +102,7 @@ pub struct AdmApp {
     pub ipc_server: Option<IpcServer>,
     ipc_notify_rx: tokio_mpsc::UnboundedReceiver<String>,
     ipc_incoming_rx: tokio_mpsc::UnboundedReceiver<IncomingDownload>,
+    ipc_focus_rx: tokio_mpsc::UnboundedReceiver<()>,
     hidden_kick_pending: Arc<AtomicBool>,
     main_hidden_in_tray: bool,
     quitting: bool,
@@ -178,12 +179,13 @@ impl AdmApp {
         };
         let (ipc_notify_tx, ipc_notify_rx) = tokio_mpsc::unbounded_channel();
         let (ipc_incoming_tx, ipc_incoming_rx) = tokio_mpsc::unbounded_channel();
+        let (ipc_focus_tx, ipc_focus_rx) = tokio_mpsc::unbounded_channel();
         let wake_ctx = cc.egui_ctx.clone();
         let on_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
             crate::tray::nudge_hidden_window_repaint(native_hwnd);
             wake_ctx.request_repaint();
         });
-        let ipc_server = IpcServer::start_with_incoming(
+        let ipc_server = IpcServer::start_with_focus(
             manager.clone(),
             default_download_dir.clone(),
             ipc_endpoint_path,
@@ -191,6 +193,7 @@ impl AdmApp {
             Some(ipc_notify_tx),
             Some(ipc_incoming_tx),
             Some(Arc::clone(&prompt_on_incoming_flag)),
+            Some(ipc_focus_tx),
             Some(on_wake),
         )
         .ok();
@@ -258,6 +261,7 @@ impl AdmApp {
             ipc_server,
             ipc_notify_rx,
             ipc_incoming_rx,
+            ipc_focus_rx,
             hidden_kick_pending: Arc::new(AtomicBool::new(false)),
             main_hidden_in_tray: hidden_on_start,
             quitting: false,
@@ -594,6 +598,14 @@ impl AdmApp {
 impl eframe::App for AdmApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_tray_and_close(ctx);
+
+        let mut focus_requested = false;
+        while self.ipc_focus_rx.try_recv().is_ok() {
+            focus_requested = true;
+        }
+        if focus_requested {
+            self.show_main_window(ctx);
+        }
 
         // Prompt user when a download link is handed off from browser extension via local IPC.
         while let Ok(incoming) = self.ipc_incoming_rx.try_recv() {

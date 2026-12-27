@@ -129,6 +129,11 @@ pub enum SettingsAction {
     CopyUrl(String),
 }
 
+fn settings_max_body_height(screen_h: f32, button_row_h: f32) -> f32 {
+    let chrome_h = 168.0 + button_row_h * 2.0;
+    (screen_h - chrome_h).max(110.0)
+}
+
 pub fn show_settings(
     ctx: &egui::Context,
     dlg: &mut SettingsDialog,
@@ -145,14 +150,24 @@ pub fn show_settings(
     let prev_appearance = dlg.appearance.clone();
 
     let screen = ctx.screen_rect().size();
-    let max_body_h = (screen.y - 180.0).max(160.0);
+    let win_w = (screen.x - 32.0).clamp(360.0, 520.0);
+    let body_w = (win_w - 48.0).max(260.0);
+    let button_row_h = {
+        let style = ctx.style();
+        (egui::TextStyle::Button.resolve(&style).size + style.spacing.button_padding.y * 2.0 + 8.0)
+            .max(32.0)
+    };
+    let max_body_h = settings_max_body_height(screen.y, button_row_h);
 
     egui::Window::new("Settings")
         .open(&mut keep_open)
         .collapsible(false)
         .resizable(false)
-        .default_width(500.0)
-        .max_size(screen - Vec2::splat(24.0))
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .default_width(win_w)
+        .min_width(win_w)
+        .max_width(win_w)
+        .max_size(Vec2::new(win_w, (screen.y - 20.0).max(220.0)))
         .show(ctx, |ui| {
             // Horizontally scrollable tab bar.
             egui::ScrollArea::horizontal()
@@ -170,7 +185,7 @@ pub fn show_settings(
                             let active = dlg.tab == tab;
                             let btn = if active {
                                 egui::Button::new(
-                                    RichText::new(label).strong().color(pal.accent_text),
+                                    crate::theme::semibold_text(label).color(pal.accent_text),
                                 )
                                 .fill(pal.accent)
                                 .stroke(Stroke::NONE)
@@ -188,11 +203,13 @@ pub fn show_settings(
             ui.separator();
             ui.add_space(8.0);
 
-            egui::ScrollArea::both()
+            egui::ScrollArea::vertical()
                 .id_salt("settings_body_scroll")
                 .max_height(max_body_h)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
+                    ui.set_min_width(body_w);
+                    ui.set_max_width(body_w);
             match dlg.tab {
                 SettingsTab::General => {
                     ui.label("Default download folder:");
@@ -259,9 +276,8 @@ pub fn show_settings(
                     ui.separator();
                     ui.add_space(8.0);
                     ui.label(
-                        RichText::new("CONFIRMATIONS & PROMPTS")
+                        crate::theme::semibold_text("CONFIRMATIONS & PROMPTS")
                             .small()
-                            .strong()
                             .color(pal.text_muted),
                     );
                     ui.add_space(4.0);
@@ -339,15 +355,31 @@ pub fn show_settings(
 
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
+                        ui.label("Font style:");
+                        for preset in crate::fonts::FontPreset::ALL {
+                            if ui
+                                .selectable_label(
+                                    dlg.appearance.font_preset == preset,
+                                    preset.label(),
+                                )
+                                .clicked()
+                            {
+                                dlg.appearance.font_preset = preset;
+                            }
+                        }
+                    });
+
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
                         ui.label("Font size:");
                         ui.add(
                             egui::Slider::new(&mut dlg.appearance.font_size, 11.0..=20.0)
-                                .step_by(0.5)
+                                .step_by(1.0)
                                 .suffix(" px"),
                         );
                     });
                     ui.horizontal(|ui| {
-                        for (label, val) in [("Small", 12.0), ("Normal", 13.5), ("Large", 16.0)] {
+                        for (label, val) in [("Small", 12.0), ("Normal", 14.0), ("Large", 16.0)] {
                             if ui.small_button(label).clicked() {
                                 dlg.appearance.font_size = val;
                             }
@@ -371,7 +403,7 @@ pub fn show_settings(
                                 .suffix(" px"),
                         );
                     });
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         for (label, px, py) in [
                             ("Compact", 8.0, 4.0),
                             ("Comfortable", 12.0, 6.0),
@@ -382,11 +414,12 @@ pub fn show_settings(
                                 dlg.appearance.button_padding_y = py;
                             }
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Reset Appearance").clicked() {
-                                dlg.appearance = AppearanceSettings::default();
-                            }
-                        });
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+                        if ui.small_button("Reset Appearance").clicked() {
+                            dlg.appearance = AppearanceSettings::default();
+                        }
                     });
 
                     ui.add_space(10.0);
@@ -396,19 +429,33 @@ pub fn show_settings(
                         .corner_radius(8)
                         .inner_margin(egui::Margin::same(14))
                         .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
+                            ui.set_width((body_w - 28.0).max(200.0));
                             ui.label(
-                                RichText::new("LIVE PREVIEW")
+                                crate::theme::semibold_text("LIVE PREVIEW")
                                     .small()
-                                    .strong()
                                     .color(pal.text_muted),
                             );
                             ui.add_space(4.0);
+                            ui.label(
+                                crate::theme::semibold_text("Arham Download Manager")
+                                    .heading()
+                                    .color(pal.text_primary),
+                            );
+                            ui.label(
+                                RichText::new("Sample body text showing your chosen font style and size.")
+                                    .color(pal.text_muted),
+                            );
+                            ui.label(
+                                RichText::new("14.8 MB/s  •  1.24 GiB / 2.50 GiB")
+                                    .small()
+                                    .monospace()
+                                    .color(pal.accent),
+                            );
+                            ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 let _ = ui.add(
                                     egui::Button::new(
-                                        RichText::new("Primary Button")
-                                            .strong()
+                                        crate::theme::semibold_text("Primary Button")
                                             .color(pal.accent_text),
                                     )
                                     .fill(pal.accent)
@@ -416,18 +463,13 @@ pub fn show_settings(
                                 );
                                 let _ = ui.button("Secondary Button");
                             });
-                            ui.label(
-                                RichText::new("Sample body text showing your chosen font size.")
-                                    .color(pal.text_muted),
-                            );
                         });
                 }
 
                 SettingsTab::Browser => {
                     ui.label(
-                        RichText::new("BROWSER INTEGRATION")
+                        crate::theme::semibold_text("BROWSER INTEGRATION")
                             .small()
-                            .strong()
                             .color(pal.text_muted),
                     );
                     let ipc_label = match ipc_port {
@@ -476,9 +518,8 @@ pub fn show_settings(
                     if !installed_browsers.is_empty() {
                         ui.add_space(10.0);
                         ui.label(
-                            RichText::new("DETECTED BROWSERS")
+                            crate::theme::semibold_text("DETECTED BROWSERS")
                                 .small()
-                                .strong()
                                 .color(pal.text_muted),
                         );
                         ui.add_space(4.0);
@@ -503,7 +544,7 @@ pub fn show_settings(
                         .corner_radius(10)
                         .inner_margin(egui::Margin::same(16))
                         .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
+                            ui.set_width((body_w - 32.0).max(200.0));
                             ui.horizontal(|ui| {
                                 let (logo_rect, _) =
                                     ui.allocate_exact_size(Vec2::splat(48.0), egui::Sense::hover());
@@ -511,9 +552,8 @@ pub fn show_settings(
                                 ui.add_space(10.0);
                                 ui.vertical(|ui| {
                                     ui.label(
-                                        RichText::new("Arham Download Manager")
+                                        crate::theme::semibold_text("Arham Download Manager")
                                             .heading()
-                                            .strong()
                                             .color(pal.text_primary),
                                     );
                                     ui.label(
@@ -529,22 +569,18 @@ pub fn show_settings(
                             ui.add_space(8.0);
 
                             ui.label(
-                                RichText::new("DEVELOPED BY")
+                                crate::theme::semibold_text("DEVELOPED BY")
                                     .small()
-                                    .strong()
                                     .color(pal.text_muted),
                             );
                             ui.label(
-                                RichText::new("Kamruzzman Shuvo")
-                                    .strong()
-                                    .color(pal.accent),
+                                crate::theme::semibold_text("Kamruzzman Shuvo").color(pal.accent),
                             );
 
                             ui.add_space(8.0);
                             ui.label(
-                                RichText::new("GITHUB")
+                                crate::theme::semibold_text("GITHUB")
                                     .small()
-                                    .strong()
                                     .color(pal.text_muted),
                             );
                             ui.horizontal(|ui| {
@@ -561,9 +597,8 @@ pub fn show_settings(
 
                             ui.add_space(6.0);
                             ui.label(
-                                RichText::new("PROJECT REPOSITORY")
+                                crate::theme::semibold_text("PROJECT REPOSITORY")
                                     .small()
-                                    .strong()
                                     .color(pal.text_muted),
                             );
                             ui.hyperlink_to(
@@ -610,12 +645,12 @@ pub fn show_settings(
                 ui.label(RichText::new(err).small().color(pal.failed_seg));
             }
 
-            ui.add_space(12.0);
-            ui.separator();
             ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 let save_btn =
-                    egui::Button::new(RichText::new("Save").strong().color(pal.accent_text))
+                    egui::Button::new(crate::theme::semibold_text("Save").color(pal.accent_text))
                         .fill(pal.accent)
                         .stroke(Stroke::NONE);
                 if ui.add(save_btn).clicked() {
@@ -679,4 +714,22 @@ pub fn show_settings(
     }
 
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_body_height_leaves_room_for_footer() {
+        for screen_h in [420.0_f32, 600.0, 700.0] {
+            for button_row_h in [32.0_f32, 56.0] {
+                let body_h = settings_max_body_height(screen_h, button_row_h);
+                assert!(
+                    body_h + 140.0 + button_row_h * 2.0 <= screen_h,
+                    "screen_h={screen_h}, button_row_h={button_row_h}, body_h={body_h} overflows footer"
+                );
+            }
+        }
+    }
 }

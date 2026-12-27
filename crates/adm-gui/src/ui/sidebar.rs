@@ -2,7 +2,7 @@ use adm_core::{DownloadStatus, FileCategory, ManagedDownload};
 use eframe::egui::{self, RichText, Stroke};
 
 use crate::app::StatusFilter;
-use crate::theme::Palette;
+use crate::theme::{semibold_text, Palette};
 use crate::ui::format::format_speed;
 use crate::ui::icons::{nav_row, IconKind};
 
@@ -55,16 +55,14 @@ pub fn show(
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
-                                RichText::new("LIVE SPEED")
+                                semibold_text("LIVE SPEED")
                                     .small()
-                                    .strong()
                                     .color(pal.text_muted),
                             );
                             ui.add_space(2.0);
                             ui.label(
-                                RichText::new(format_speed(aggregate_speed_bps))
+                                semibold_text(format_speed(aggregate_speed_bps))
                                     .size((fs * 1.25).max(16.0))
-                                    .strong()
                                     .color(pal.accent),
                             );
                             ui.add_space(2.0);
@@ -100,9 +98,8 @@ pub fn show(
                         .show(ui, |ui| {
                             ui.add_space(2.0);
                             ui.label(
-                                RichText::new("DOWNLOADS")
+                                semibold_text("DOWNLOADS")
                                     .small()
-                                    .strong()
                                     .color(pal.text_muted),
                             );
                             ui.add_space(4.0);
@@ -150,9 +147,8 @@ pub fn show(
                             ui.separator();
                             ui.add_space(8.0);
                             ui.label(
-                                RichText::new("CATEGORIES")
+                                semibold_text("CATEGORIES")
                                     .small()
-                                    .strong()
                                     .color(pal.text_muted),
                             );
                             ui.add_space(4.0);

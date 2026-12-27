@@ -2,8 +2,10 @@
 
 mod app;
 mod clipboard;
+mod fonts;
 mod icon;
 mod prefs;
+mod single_instance;
 mod theme;
 mod tray;
 mod ui;
@@ -17,6 +19,25 @@ use eframe::egui;
 use crate::app::AdmApp;
 
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let start_minimized_arg = args
+        .iter()
+        .any(|a| a == "--autostart" || a == "--minimized" || a == "--tray");
+    let initial_url = args
+        .iter()
+        .find(|a| a.starts_with("http://") || a.starts_with("https://"))
+        .cloned();
+    let start_minimized = start_minimized_arg && initial_url.is_none();
+
+    let Some(_single_instance_guard) = single_instance::SingleInstanceGuard::try_acquire() else {
+        let _ = single_instance::activate_existing_instance(
+            &adm_core::default_ipc_endpoint_path(),
+            initial_url.as_deref(),
+            start_minimized,
+        );
+        return Ok(());
+    };
+
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .thread_name("adm-worker")
@@ -32,16 +53,6 @@ fn main() -> eframe::Result<()> {
         .expect("failed to initialize download manager");
 
     let default_dir = default_downloads_dir();
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let start_minimized_arg = args
-        .iter()
-        .any(|a| a == "--autostart" || a == "--minimized" || a == "--tray");
-    let initial_url = args
-        .iter()
-        .find(|a| a.starts_with("http://") || a.starts_with("https://"))
-        .cloned();
-    let start_minimized = start_minimized_arg && initial_url.is_none();
-
     let (icon_rgba, width, height) = icon::generate_app_icon_rgba();
     let viewport = egui::ViewportBuilder::default()
         .with_title("Arham Download Manager")

@@ -650,8 +650,7 @@ fn render_mini_body(ui: &mut egui::Ui, item: &ManagedDownload, pct: f32, pal: Pa
             .clamp(16.0, 48.0) as usize;
         let display = truncate_middle(&item.filename, max_chars);
         ui.label(
-            RichText::new(display)
-                .strong()
+            crate::theme::semibold_text(display)
                 .size(14.0)
                 .color(pal.text_primary),
         )
@@ -679,16 +678,14 @@ fn render_mini_body(ui: &mut egui::Ui, item: &ManagedDownload, pct: f32, pal: Pa
                     "Active".into()
                 };
                 ui.label(
-                    RichText::new(pct_label)
+                    crate::theme::semibold_text(pct_label)
                         .size(26.0)
-                        .strong()
                         .color(pal.accent),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new(format_speed(item.speed_bps))
-                                .strong()
+                            crate::theme::semibold_text(format_speed(item.speed_bps))
                                 .color(pal.text_primary),
                         );
                         ui.label(
@@ -781,9 +778,8 @@ fn render_mini_body(ui: &mut egui::Ui, item: &ManagedDownload, pct: f32, pal: Pa
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                RichText::new(format!("SEGMENTS ({})", item.segments.len()))
+                crate::theme::semibold_text(format!("SEGMENTS ({})", item.segments.len()))
                     .small()
-                    .strong()
                     .color(pal.text_muted),
             );
             ui.add_space(4.0);
@@ -808,14 +804,18 @@ fn render_mini_body(ui: &mut egui::Ui, item: &ManagedDownload, pct: f32, pal: Pa
                             .show(ui, |ui| {
                                 for h in ["#", "Range", "Done", "State"] {
                                     ui.label(
-                                        RichText::new(h).small().strong().color(pal.text_muted),
+                                        crate::theme::semibold_text(h)
+                                            .small()
+                                            .color(pal.text_muted),
                                     );
                                 }
                                 ui.end_row();
 
                                 for seg in &item.segments {
                                     let color = segment_color(seg.state, pal);
-                                    ui.label(RichText::new(format!("#{}", seg.id)).small());
+                                    ui.label(
+                                        RichText::new(format!("#{}", seg.id)).small().monospace(),
+                                    );
                                     ui.label(
                                         RichText::new(format!(
                                             "{}-{}",
@@ -823,6 +823,7 @@ fn render_mini_body(ui: &mut egui::Ui, item: &ManagedDownload, pct: f32, pal: Pa
                                             format_bytes(seg.end)
                                         ))
                                         .small()
+                                        .monospace()
                                         .color(pal.text_muted),
                                     );
                                     ui.label(
@@ -831,7 +832,8 @@ fn render_mini_body(ui: &mut egui::Ui, item: &ManagedDownload, pct: f32, pal: Pa
                                             format_bytes(seg.downloaded),
                                             seg.progress_ratio() * 100.0
                                         ))
-                                        .small(),
+                                        .small()
+                                        .monospace(),
                                     );
                                     ui.label(
                                         RichText::new(seg.state.as_str()).small().color(color),

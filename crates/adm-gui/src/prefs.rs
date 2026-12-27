@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use adm_core::default_state_db_path;
 use serde::{Deserialize, Serialize};
 
+use crate::fonts::FontPreset;
 use crate::theme::ThemeMode;
 
 /// Customizable appearance settings persisted in `gui_settings.json`.
@@ -10,6 +11,7 @@ use crate::theme::ThemeMode;
 #[serde(default)]
 pub struct AppearanceSettings {
     pub theme_mode: ThemeMode,
+    pub font_preset: FontPreset,
     pub font_size: f32,
     pub accent_rgb: [u8; 3],
     pub button_padding_x: f32,
@@ -20,7 +22,8 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             theme_mode: ThemeMode::Dark,
-            font_size: 13.5,
+            font_preset: FontPreset::Modern,
+            font_size: 14.0,
             accent_rgb: [56, 189, 248], // Sky Cyan
             button_padding_x: 12.0,
             button_padding_y: 6.0,
@@ -33,6 +36,7 @@ impl AppearanceSettings {
     pub fn sanitized(&self) -> Self {
         Self {
             theme_mode: self.theme_mode,
+            font_preset: self.font_preset,
             font_size: self.font_size.clamp(11.0, 20.0),
             accent_rgb: self.accent_rgb,
             button_padding_x: self.button_padding_x.clamp(6.0, 26.0),
@@ -149,6 +153,7 @@ mod tests {
     fn appearance_clamps_out_of_range_values() {
         let raw = AppearanceSettings {
             theme_mode: ThemeMode::Light,
+            font_preset: FontPreset::System,
             font_size: 42.0,
             accent_rgb: [16, 185, 129],
             button_padding_x: 1.0,
@@ -156,10 +161,18 @@ mod tests {
         };
         let clean = raw.sanitized();
         assert_eq!(clean.theme_mode, ThemeMode::Light);
+        assert_eq!(clean.font_preset, FontPreset::System);
         assert_eq!(clean.font_size, 20.0);
         assert_eq!(clean.accent_rgb, [16, 185, 129]);
         assert_eq!(clean.button_padding_x, 6.0);
         assert_eq!(clean.button_padding_y, 16.0);
+    }
+
+    #[test]
+    fn legacy_appearance_json_defaults_to_modern_font() {
+        let json = r#"{"theme_mode":"Dark","font_size":14.0,"accent_rgb":[56,189,248],"button_padding_x":12.0,"button_padding_y":6.0}"#;
+        let decoded: AppearanceSettings = serde_json::from_str(json).unwrap();
+        assert_eq!(decoded.font_preset, FontPreset::Modern);
     }
 
     #[test]
@@ -181,6 +194,7 @@ mod tests {
             skipped_update_version: Some("0.2.0".into()),
             appearance: AppearanceSettings {
                 theme_mode: ThemeMode::Light,
+                font_preset: FontPreset::System,
                 font_size: 15.5,
                 accent_rgb: [129, 140, 248],
                 button_padding_x: 16.0,

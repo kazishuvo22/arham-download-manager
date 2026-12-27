@@ -8,3 +8,13 @@ for the Arham Download Manager project.
 If you reuse, redistribute, or modify this software (in source or binary form),
 you must retain this NOTICE file and credit the original author in accordance
 with Section 4 of the Apache License, Version 2.0.
+
+Third-Party Fonts
+-----------------
+- Inter (Light, Regular) — Copyright 2020 The Inter Project Authors
+  Licensed under the SIL Open Font License, Version 1.1
+  See assets/fonts/OFL-Inter.txt
+
+- JetBrains Mono (Light) — Copyright 2020 The JetBrains Mono Project Authors
+  Licensed under the SIL Open Font License, Version 1.1
+  See assets/fonts/OFL-JetBrainsMono.txt

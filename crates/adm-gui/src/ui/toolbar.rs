@@ -1,6 +1,6 @@
-use eframe::egui::{self, RichText, Stroke, Vec2};
+use eframe::egui::{self, Stroke, Vec2};
 
-use crate::theme::{Palette, ThemeMode};
+use crate::theme::{semibold_text, Palette, ThemeMode};
 use crate::ui::icons::{icon_button, paint_icon, primary_icon_button, IconKind};
 
 /// Capability summary of the currently selected download rows.
@@ -73,7 +73,12 @@ pub fn show(
                         let (logo_rect, _) =
                             ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::hover());
                         paint_icon(ui.painter(), logo_rect, IconKind::Logo, pal.accent);
-                        ui.label(RichText::new("Arham").strong().color(pal.text_primary));
+                        let fs = egui::TextStyle::Body.resolve(&ctx.style()).size;
+                        ui.label(
+                            semibold_text("Arham")
+                                .size((fs * 1.08).max(14.5))
+                                .color(pal.text_primary),
+                        );
                         ui.add_space(4.0);
 
                         ui.separator();

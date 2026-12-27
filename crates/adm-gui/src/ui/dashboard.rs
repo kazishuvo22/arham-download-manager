@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use adm_core::{DownloadStatus, ManagedDownload};
 use eframe::egui::{self, CornerRadius, RichText, Stroke, Vec2};
 
-use crate::theme::{input_margin, Palette};
+use crate::theme::{input_margin, semibold_text, Palette};
 use crate::ui::format::{format_bytes, format_eta, format_speed};
 use crate::ui::icons::{paint_icon, primary_icon_button, status_pill, IconKind};
 use crate::ui::toolbar::SelectionSummary;
@@ -125,9 +125,8 @@ pub fn show(
                                 paint_icon(ui.painter(), badge, IconKind::Logo, pal.accent);
                                 ui.add_space(12.0);
                                 ui.label(
-                                    RichText::new("Ready for super-fast downloads")
+                                    semibold_text("Ready for super-fast downloads")
                                         .heading()
-                                        .strong()
                                         .color(pal.text_primary),
                                 );
                                 ui.add_space(6.0);
@@ -185,7 +184,7 @@ pub fn show(
                                 "Filename", "Category", "Status", "Progress", "Size", "Speed",
                                 "ETA",
                             ] {
-                                ui.label(RichText::new(h).small().strong().color(pal.text_muted));
+                                ui.label(semibold_text(h).small().color(pal.text_muted));
                             }
                             ui.end_row();
 
@@ -219,7 +218,7 @@ pub fn show(
                                     );
 
                                     let name_text = if is_selected {
-                                        RichText::new(display_name).strong().color(pal.accent)
+                                        semibold_text(display_name).color(pal.accent)
                                     } else {
                                         RichText::new(display_name).color(pal.text_primary)
                                     };
@@ -401,6 +400,7 @@ pub fn show(
                                         .fill(bar_fill)
                                         .text(
                                             RichText::new(format!("{:5.1}%", pct * 100.0))
+                                                .monospace()
                                                 .color(pct_color),
                                         ),
                                 );
@@ -413,7 +413,7 @@ pub fn show(
                                     ),
                                     None => format_bytes(item.downloaded_bytes),
                                 };
-                                ui.label(RichText::new(size_str).small());
+                                ui.label(RichText::new(size_str).small().monospace());
                                 ui.label(
                                     RichText::new(if item.status == DownloadStatus::Active {
                                         format_speed(item.speed_bps)
@@ -421,6 +421,7 @@ pub fn show(
                                         "--".into()
                                     })
                                     .small()
+                                    .monospace()
                                     .color(
                                         if item.status == DownloadStatus::Active {
                                             pal.accent
@@ -435,7 +436,8 @@ pub fn show(
                                     } else {
                                         "--".into()
                                     })
-                                    .small(),
+                                    .small()
+                                    .monospace(),
                                 );
                                 ui.end_row();
                             }

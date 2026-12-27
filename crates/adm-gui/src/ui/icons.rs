@@ -401,7 +401,10 @@ fn styled_icon_button(
     pal: Palette,
 ) -> egui::Response {
     let pad = ui.spacing().button_padding;
-    let font_id = egui::TextStyle::Button.resolve(ui.style());
+    let mut font_id = egui::TextStyle::Button.resolve(ui.style());
+    if primary {
+        font_id.family = crate::fonts::semibold_family();
+    }
     let icon_sz = (font_id.size * 1.05).clamp(13.0, 18.0);
     let gap = if label.is_empty() { 0.0 } else { 6.0 };
 

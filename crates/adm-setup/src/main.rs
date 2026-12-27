@@ -9,7 +9,18 @@ use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, CornerRadius, Pos2, Rect, RichText, Shape, Stroke, Vec2};
+use eframe::egui::{
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect,
+    RichText, Shape, Stroke, TextStyle, Vec2,
+};
+
+const INTER_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/Inter-Light.ttf");
+const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+const SEMIBOLD_FAMILY: &str = "semibold";
+
+fn semibold_text(text: impl Into<String>) -> RichText {
+    RichText::new(text).family(FontFamily::Name(Arc::from(SEMIBOLD_FAMILY)))
+}
 
 use crate::ops::{
     default_install_dir, detect_running_services, install_all, launch_app, uninstall_all,
@@ -52,11 +63,6 @@ impl SetupApp {
     ) -> Self {
         apply_setup_theme(&cc.egui_ctx);
         let dir = custom_dir.unwrap_or_else(default_install_dir);
-        let auto_start = if dir.join("adm-gui.exe").exists() {
-            ops::is_windows_autostart_enabled()
-        } else {
-            true
-        };
         Self {
             uninstall_mode,
             page: if uninstall_mode {
@@ -69,7 +75,7 @@ impl SetupApp {
             start_menu_shortcut: true,
             add_to_path: true,
             register_native_host: true,
-            auto_start,
+            auto_start: true,
             remove_user_data: false,
             launch_after: true,
             running_services: Vec::new(),
@@ -183,9 +189,8 @@ impl eframe::App for SetupApp {
                     ui.add_space(10.0);
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new("Arham Download Manager")
+                            semibold_text("Arham Download Manager")
                                 .size(19.0)
-                                .strong()
                                 .color(Color32::from_rgb(241, 245, 249)),
                         );
                         let subtitle = if self.uninstall_mode {
@@ -222,12 +227,11 @@ impl eframe::App for SetupApp {
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| match self.page {
                             WizardPage::Welcome => {
-                                let btn = egui::Button::new(
-                                    RichText::new("Install").strong().color(accent_text),
-                                )
-                                .fill(accent)
-                                .stroke(Stroke::NONE)
-                                .min_size(Vec2::new(104.0, 32.0));
+                                let btn =
+                                    egui::Button::new(semibold_text("Install").color(accent_text))
+                                        .fill(accent)
+                                        .stroke(Stroke::NONE)
+                                        .min_size(Vec2::new(104.0, 32.0));
                                 if ui.add(btn).clicked() {
                                     self.try_begin_install();
                                 }
@@ -242,7 +246,7 @@ impl eframe::App for SetupApp {
                             }
                             WizardPage::UninstallConfirm => {
                                 let btn = egui::Button::new(
-                                    RichText::new("Uninstall").strong().color(Color32::WHITE),
+                                    semibold_text("Uninstall").color(Color32::WHITE),
                                 )
                                 .fill(Color32::from_rgb(225, 29, 72))
                                 .stroke(Stroke::NONE)
@@ -262,9 +266,7 @@ impl eframe::App for SetupApp {
                             WizardPage::ConfirmStopServices => {
                                 let warn_accent = Color32::from_rgb(245, 158, 11);
                                 let btn = egui::Button::new(
-                                    RichText::new("Yes, Stop & Continue")
-                                        .strong()
-                                        .color(accent_text),
+                                    semibold_text("Yes, Stop & Continue").color(accent_text),
                                 )
                                 .fill(warn_accent)
                                 .stroke(Stroke::NONE)
@@ -304,12 +306,11 @@ impl eframe::App for SetupApp {
                                 );
                             }
                             WizardPage::Done => {
-                                let btn = egui::Button::new(
-                                    RichText::new("Finish").strong().color(accent_text),
-                                )
-                                .fill(accent)
-                                .stroke(Stroke::NONE)
-                                .min_size(Vec2::new(104.0, 32.0));
+                                let btn =
+                                    egui::Button::new(semibold_text("Finish").color(accent_text))
+                                        .fill(accent)
+                                        .stroke(Stroke::NONE)
+                                        .min_size(Vec2::new(104.0, 32.0));
                                 if ui.add(btn).clicked() {
                                     if !self.uninstall_mode && self.launch_after {
                                         launch_app(&PathBuf::from(self.install_dir.trim()));
@@ -325,7 +326,7 @@ impl eframe::App for SetupApp {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                                 }
                                 let retry = egui::Button::new(
-                                    RichText::new("Try Again").strong().color(accent_text),
+                                    semibold_text("Try Again").color(accent_text),
                                 )
                                 .fill(accent)
                                 .stroke(Stroke::NONE)
@@ -353,8 +354,7 @@ impl eframe::App for SetupApp {
             .show(ctx, |ui| match self.page {
                 WizardPage::Welcome => {
                     ui.label(
-                        RichText::new("Install Location")
-                            .strong()
+                        semibold_text("Install Location")
                             .color(Color32::from_rgb(241, 245, 249)),
                     );
                     ui.add_space(4.0);
@@ -372,9 +372,8 @@ impl eframe::App for SetupApp {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
-                                RichText::new("INSTALLATION OPTIONS")
+                                semibold_text("INSTALLATION OPTIONS")
                                     .small()
-                                    .strong()
                                     .color(muted),
                             );
                             ui.add_space(6.0);
@@ -420,9 +419,8 @@ impl eframe::App for SetupApp {
                 WizardPage::UninstallConfirm => {
                     ui.add_space(12.0);
                     ui.label(
-                        RichText::new("Remove Arham Download Manager from this computer?")
+                        semibold_text("Remove Arham Download Manager from this computer?")
                             .size(16.0)
-                            .strong()
                             .color(Color32::from_rgb(241, 245, 249)),
                     );
                     ui.add_space(8.0);
@@ -473,9 +471,8 @@ impl eframe::App for SetupApp {
                         "installing"
                     };
                     ui.label(
-                        RichText::new("Arham Download Manager is Running")
+                        semibold_text("Arham Download Manager is Running")
                             .size(17.0)
-                            .strong()
                             .color(Color32::from_rgb(245, 158, 11)),
                     );
                     ui.add_space(6.0);
@@ -494,9 +491,8 @@ impl eframe::App for SetupApp {
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(
-                                RichText::new("RUNNING SERVICES")
+                                semibold_text("RUNNING SERVICES")
                                     .small()
-                                    .strong()
                                     .color(muted),
                             );
                             ui.add_space(4.0);
@@ -541,13 +537,12 @@ impl eframe::App for SetupApp {
                 WizardPage::Done => {
                     ui.add_space(28.0);
                     ui.label(
-                        RichText::new(if self.uninstall_mode {
+                        semibold_text(if self.uninstall_mode {
                             "Uninstallation Complete"
                         } else {
                             "Installation Complete!"
                         })
                         .size(18.0)
-                        .strong()
                         .color(Color32::from_rgb(34, 197, 94)),
                     );
                     ui.add_space(8.0);
@@ -576,9 +571,8 @@ impl eframe::App for SetupApp {
                 WizardPage::Failed => {
                     ui.add_space(28.0);
                     ui.label(
-                        RichText::new("Operation Failed")
+                        semibold_text("Operation Failed")
                             .size(18.0)
-                            .strong()
                             .color(Color32::from_rgb(244, 63, 94)),
                     );
                     ui.add_space(8.0);
@@ -768,11 +762,54 @@ fn generate_setup_icon_rgba() -> (Vec<u8>, u32, u32) {
 }
 
 fn apply_setup_theme(ctx: &egui::Context) {
+    let fonts_id = egui::Id::new("adm_setup_fonts_loaded");
+    if !ctx.data(|d| d.get_temp::<bool>(fonts_id).unwrap_or(false)) {
+        let mut defs = FontDefinitions::default();
+        let default_prop = defs
+            .families
+            .get(&FontFamily::Proportional)
+            .cloned()
+            .unwrap_or_default();
+        defs.font_data.insert(
+            "inter_regular".to_owned(),
+            Arc::new(FontData::from_static(INTER_REGULAR)),
+        );
+        defs.font_data.insert(
+            "inter_semibold".to_owned(),
+            Arc::new(FontData::from_static(INTER_SEMIBOLD)),
+        );
+        let mut prop = vec!["inter_regular".to_owned()];
+        prop.extend(default_prop.iter().cloned());
+        let mut semi = vec!["inter_semibold".to_owned(), "inter_regular".to_owned()];
+        semi.extend(default_prop);
+        defs.families.insert(FontFamily::Proportional, prop);
+        defs.families
+            .insert(FontFamily::Name(Arc::from(SEMIBOLD_FAMILY)), semi);
+        ctx.set_fonts(defs);
+        ctx.data_mut(|d| d.insert_temp(fonts_id, true));
+    }
+
     let text_primary = Color32::from_rgb(241, 245, 249);
     let border = Color32::from_rgb(56, 68, 92);
     let accent = Color32::from_rgb(56, 189, 248);
 
     let mut style = (*ctx.style()).clone();
+    style.text_styles.insert(
+        TextStyle::Heading,
+        FontId::new(18.0, FontFamily::Name(Arc::from(SEMIBOLD_FAMILY))),
+    );
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
+    style.text_styles.insert(
+        TextStyle::Button,
+        FontId::new(14.0, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Small,
+        FontId::new(12.0, FontFamily::Proportional),
+    );
+
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = Color32::from_rgb(15, 19, 26);
     visuals.window_fill = Color32::from_rgb(24, 30, 42);
