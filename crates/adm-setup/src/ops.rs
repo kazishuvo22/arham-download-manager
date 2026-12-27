@@ -981,9 +981,13 @@ mod tests {
         assert!(!same_cmd.to_ascii_uppercase().contains("/S"));
         assert!(same_cmd.contains("-LiteralPath"));
         assert!(same_cmd.contains("Alice''s PC"));
-        assert!(same_cmd.contains(
-            r"Remove-Item -LiteralPath 'C:\Users\Alice''s PC\AppData\Local\ArhamDownloadManager\uninstall.exe'"
-        ));
+        let expected_uninstaller = install_dir
+            .join("uninstall.exe")
+            .to_string_lossy()
+            .replace('\'', "''");
+        assert!(same_cmd.contains(&format!(
+            "Remove-Item -LiteralPath '{expected_uninstaller}'"
+        )));
 
         let custom_data = Path::new(r"C:\Users\Alice\AppData\Local\CustomData");
         let diff_cmd_keep = build_deferred_cleanup_command(install_dir, custom_data, false);

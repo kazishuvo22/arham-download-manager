@@ -136,10 +136,12 @@ fn truncate_middle(s: &str, max_chars: usize) -> String {
     format!("{prefix}...{suffix}")
 }
 
+#[cfg(any(windows, test))]
 fn is_offscreen_origin(x: i32, y: i32) -> bool {
     x < -10_000 || y < -10_000
 }
 
+#[cfg(any(windows, test))]
 fn centered_origin(
     area_left: i32,
     area_top: i32,
