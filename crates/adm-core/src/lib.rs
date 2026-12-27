@@ -1,5 +1,6 @@
 //! Arham Download Manager core engine library.
 
+pub mod autostart;
 pub mod browser;
 pub mod category;
 pub mod config;
@@ -20,6 +21,7 @@ pub mod worker;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub use autostart::{is_autostart_enabled, set_autostart, AUTOSTART_ARG};
 pub use category::FileCategory;
 pub use config::DownloadConfig;
 pub use engine::{generate_download_id, ControlHandle, DownloadEngine, DownloadOutcome};
