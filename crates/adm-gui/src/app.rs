@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -29,10 +29,12 @@ use crate::ui::complete_window::{
 use crate::ui::dashboard::{self, RowAction};
 use crate::ui::dialogs::{
     self, AddUrlAction, AddUrlDialog, BatchDialog, ExtensionSetupAction, ExtensionSetupDialog,
-    IncomingDownloadAction, IncomingDownloadPrompt, RemoveConfirmAction, RemoveConfirmDialog,
-    UpdateDialog, UpdateDialogAction, UpdateDialogState,
+    RemoveConfirmAction, RemoveConfirmDialog, UpdateDialog, UpdateDialogAction, UpdateDialogState,
 };
 use crate::ui::format::{open_containing_folder, open_file};
+use crate::ui::incoming_window::{
+    self, incoming_viewport_id_for, IncomingCompletedEvent, IncomingSharedState,
+};
 use crate::ui::inspector::{self, InspectorAction};
 use crate::ui::mini_window::{self, mini_viewport_id_for, MiniSharedState};
 use crate::ui::settings::{self, SettingsAction, SettingsDialog, SettingsTab};
@@ -72,7 +74,8 @@ pub struct AdmApp {
     known_active_ids: HashSet<String>,
     complete_shared: Arc<Mutex<CompleteSharedState>>,
     flyout_shared: Arc<Mutex<TrayFlyoutState>>,
-    incoming_popups: VecDeque<IncomingDownloadPrompt>,
+    incoming_shared: Arc<Mutex<IncomingSharedState>>,
+    pending_focus_incoming_ids: Vec<u64>,
     app_icon: Arc<egui::IconData>,
     main_hwnd: Option<isize>,
     pub mini_shared: Arc<Mutex<MiniSharedState>>,
@@ -142,6 +145,7 @@ impl AdmApp {
         let mini_shared = Arc::new(Mutex::new(MiniSharedState::new(initial_pal)));
         let complete_shared = Arc::new(Mutex::new(CompleteSharedState::new(initial_pal)));
         let flyout_shared = Arc::new(Mutex::new(TrayFlyoutState::new(initial_pal)));
+        let incoming_shared = Arc::new(Mutex::new(IncomingSharedState::new(initial_pal)));
         let tray = TrayController::try_new(
             cc.egui_ctx.clone(),
             manager.clone(),
@@ -241,7 +245,8 @@ impl AdmApp {
             known_completed_ids,
             complete_shared,
             flyout_shared,
-            incoming_popups: VecDeque::new(),
+            incoming_shared,
+            pending_focus_incoming_ids: Vec::new(),
             status_filter: StatusFilter::All,
             category_filter: FileCategory::All,
             search_query: String::new(),
@@ -292,6 +297,7 @@ impl AdmApp {
                 ..Default::default()
             };
             app.queue_incoming_link(
+                &cc.egui_ctx,
                 IncomingDownload {
                     url,
                     filename,
@@ -367,11 +373,40 @@ impl AdmApp {
         });
     }
 
-    fn queue_incoming_link(&mut self, incoming: IncomingDownload, source_label: &str) {
+    fn queue_incoming_link(
+        &mut self,
+        ctx: &egui::Context,
+        incoming: IncomingDownload,
+        source_label: &str,
+    ) {
         let (tx, rx) = mpsc::channel();
         let probe_url_str = incoming.url.clone();
         let probe_headers = incoming.config.headers.clone();
         let probe_cfg = incoming.config.clone();
+        let speed_limit = if incoming.config.speed_limit_bps == 0 {
+            "0".into()
+        } else {
+            format!("{}", incoming.config.speed_limit_bps)
+        };
+        let prompt_id = if let Ok(mut s) = self.incoming_shared.lock() {
+            let (pid, _slot_idx) = s.open(
+                incoming.url,
+                incoming.filename,
+                incoming.output_dir.to_string_lossy().into_owned(),
+                incoming.config.max_connections,
+                speed_limit,
+                source_label.into(),
+                incoming.config,
+                Some(rx),
+            );
+            self.pending_focus_incoming_ids.push(pid);
+            Some(pid)
+        } else {
+            None
+        };
+
+        let wake_ctx = ctx.clone();
+        let hwnd = self.main_hwnd;
         self.rt.spawn(async move {
             let res = match DownloadEngine::build_client(&probe_cfg) {
                 Ok(client) => probe_url(&client, &probe_url_str, &probe_headers)
@@ -380,24 +415,11 @@ impl AdmApp {
                 Err(e) => Err(e.to_string()),
             };
             let _ = tx.send(res);
-        });
-
-        self.incoming_popups.push_back(IncomingDownloadPrompt {
-            url: incoming.url,
-            filename: incoming.filename,
-            dest_dir: incoming.output_dir.to_string_lossy().into_owned(),
-            connections: incoming.config.max_connections.clamp(1, 32),
-            speed_limit: if incoming.config.speed_limit_bps == 0 {
-                "0".into()
-            } else {
-                format!("{}", incoming.config.speed_limit_bps)
-            },
-            source_label: source_label.into(),
-            base_config: incoming.config,
-            error: None,
-            probing: true,
-            probe_result: None,
-            probe_rx: Some(rx),
+            crate::tray::nudge_hidden_window_repaint(hwnd);
+            if let Some(pid) = prompt_id {
+                wake_ctx.request_repaint_of(incoming_viewport_id_for(pid));
+            }
+            wake_ctx.request_repaint_of(egui::ViewportId::ROOT);
         });
     }
 
@@ -659,10 +681,10 @@ impl eframe::App for AdmApp {
             self.show_main_window(ctx);
         }
 
-        // Prompt user when a download link is handed off from browser extension via local IPC.
+        // Prompt user when a download link is handed off from browser extension via local IPC
+        // without waking or showing a hidden main window.
         while let Ok(incoming) = self.ipc_incoming_rx.try_recv() {
-            self.queue_incoming_link(incoming, "Browser Extension");
-            self.show_main_window(ctx);
+            self.queue_incoming_link(ctx, incoming, "Browser Extension");
         }
 
         // Select and surface downloads handed off directly (when confirmation popup is disabled).
@@ -683,6 +705,7 @@ impl eframe::App for AdmApp {
                     ..Default::default()
                 };
                 self.queue_incoming_link(
+                    ctx,
                     IncomingDownload {
                         url,
                         filename,
@@ -691,7 +714,6 @@ impl eframe::App for AdmApp {
                     },
                     "Clipboard",
                 );
-                self.show_main_window(ctx);
             } else {
                 let cfg = DownloadConfig {
                     max_connections: self.manager.default_connections(),
@@ -722,6 +744,23 @@ impl eframe::App for AdmApp {
 
         if let Ok(mut s) = self.complete_shared.lock() {
             s.palette = pal;
+        }
+        let incoming_events = if let Ok(mut s) = self.incoming_shared.lock() {
+            s.palette = pal;
+            std::mem::take(&mut s.completed_events)
+        } else {
+            Vec::new()
+        };
+        for ev in incoming_events {
+            match ev {
+                IncomingCompletedEvent::Started(id) => {
+                    self.select_single(id);
+                }
+                IncomingCompletedEvent::QueuedLater(id) => {
+                    self.select_single(id);
+                    self.status_toast = Some("Saved to queue for later".into());
+                }
+            }
         }
         let flyout_action = if let Ok(mut s) = self.flyout_shared.lock() {
             s.palette = pal;
@@ -1392,50 +1431,6 @@ impl eframe::App for AdmApp {
             }
         }
 
-        if let Some(incoming_action) =
-            dialogs::show_incoming_download(ctx, &mut self.incoming_popups, pal)
-        {
-            match incoming_action {
-                IncomingDownloadAction::StartNow {
-                    url,
-                    output_dir,
-                    config,
-                } => match self.manager.enqueue(url, output_dir, Some(*config)) {
-                    Ok(id) => {
-                        self.select_single(id);
-                        self.incoming_popups.pop_front();
-                    }
-                    Err(e) => {
-                        if let Some(front) = self.incoming_popups.front_mut() {
-                            front.error = Some(e.to_string());
-                        }
-                    }
-                },
-                IncomingDownloadAction::DownloadLater {
-                    url,
-                    output_dir,
-                    config,
-                } => match self.manager.enqueue_paused(url, output_dir, Some(*config)) {
-                    Ok(id) => {
-                        self.select_single(id);
-                        self.incoming_popups.pop_front();
-                        self.status_toast = Some("Saved to queue for later".into());
-                    }
-                    Err(e) => {
-                        if let Some(front) = self.incoming_popups.front_mut() {
-                            front.error = Some(e.to_string());
-                        }
-                    }
-                },
-                IncomingDownloadAction::Cancel => {
-                    self.incoming_popups.pop_front();
-                }
-                IncomingDownloadAction::CancelAll => {
-                    self.incoming_popups.clear();
-                }
-            }
-        }
-
         // Poll background update check result.
         let check_done = self
             .update_check_rx
@@ -1670,8 +1665,47 @@ impl eframe::App for AdmApp {
             }
         }
 
-        let any_secondary_unrendered =
-            any_mini_unrendered || any_complete_unrendered || any_flyout_unrendered;
+        // Register independent per-link Start Download prompts as deferred OS viewports so each
+        // incoming link opens its own window with minimize/close without showing the main window.
+        let visible_incoming_ids: Vec<(u64, usize, bool)> = self
+            .incoming_shared
+            .lock()
+            .map(|s| {
+                s.slots
+                    .iter()
+                    .map(|(&id, slot)| (id, slot.slot_index, slot.rendered_once))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let focus_incoming_ids = std::mem::take(&mut self.pending_focus_incoming_ids);
+        let mut any_incoming_unrendered = false;
+        for (prompt_id, slot_index, rendered_once) in &visible_incoming_ids {
+            incoming_window::ensure_incoming_viewport_for(
+                ctx,
+                *prompt_id,
+                *slot_index,
+                monitor_size,
+                Arc::clone(&self.incoming_shared),
+                self.manager.clone(),
+                &self.app_icon,
+                self.main_hwnd,
+            );
+            let vp = incoming_viewport_id_for(*prompt_id);
+            if focus_incoming_ids.contains(prompt_id) {
+                ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Focus);
+            }
+            if !rendered_once {
+                any_incoming_unrendered = true;
+                ctx.request_repaint_of(vp);
+            }
+        }
+
+        let any_secondary_unrendered = any_mini_unrendered
+            || any_complete_unrendered
+            || any_flyout_unrendered
+            || any_incoming_unrendered;
         if any_secondary_unrendered
             && (self.main_hidden_in_tray || !crate::tray::is_native_window_visible(self.main_hwnd))
             && !self.hidden_kick_pending.swap(true, Ordering::SeqCst)
@@ -1688,7 +1722,7 @@ impl eframe::App for AdmApp {
         }
 
         let mini_visible = !visible_mini_ids.is_empty();
-        let incoming_probing = self.incoming_popups.front().is_some_and(|p| p.probing);
+        let incoming_probing = self.incoming_shared.lock().is_ok_and(|s| s.any_probing());
         let updating = self.update_progress_rx.is_some() || self.update_check_rx.is_some();
         let interval = if any_secondary_unrendered {
             Duration::from_millis(33)

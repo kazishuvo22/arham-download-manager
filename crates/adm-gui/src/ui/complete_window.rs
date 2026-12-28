@@ -184,6 +184,7 @@ pub fn ensure_complete_viewport_for(
         handle_borderless_resize(vp_ctx);
 
         let mut action = None;
+        let mut minimize_to_taskbar = false;
         let id_salt = egui::Id::new(("adm_complete_vp", &download_id));
 
         // 1. Custom draggable title bar.
@@ -202,7 +203,7 @@ pub fn ensure_complete_viewport_for(
             )
             .show(vp_ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let controls_w = 42.0_f32;
+                    let controls_w = 76.0_f32;
                     let drag_w = (ui.available_width() - controls_w).max(60.0);
                     let (drag_rect, drag_resp) =
                         ui.allocate_exact_size(Vec2::new(drag_w, 34.0), Sense::click_and_drag());
@@ -226,10 +227,16 @@ pub fn ensure_complete_viewport_for(
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
                         if titlebar_icon_btn(ui, IconKind::WindowClose, "Close", true, pal)
                             .clicked()
                         {
                             action = Some(CompleteAction::Dismiss);
+                        }
+                        if titlebar_icon_btn(ui, IconKind::WindowMinimize, "Minimize", false, pal)
+                            .clicked()
+                        {
+                            minimize_to_taskbar = true;
                         }
                     });
                 });
@@ -306,6 +313,10 @@ pub fn ensure_complete_viewport_for(
             action = Some(CompleteAction::Dismiss);
         }
 
+        if minimize_to_taskbar {
+            vp_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        }
+
         if let Some(act) = action {
             match act {
                 CompleteAction::OpenFile => open_file(&item.file_path),
@@ -345,7 +356,7 @@ fn render_embedded_complete(
     ))
     .id(egui::Id::new(("adm_complete_embedded", download_id)))
     .open(&mut keep_open)
-    .collapsible(false)
+    .collapsible(true)
     .resizable(false)
     .default_width(450.0)
     .show(ctx, |ui| {

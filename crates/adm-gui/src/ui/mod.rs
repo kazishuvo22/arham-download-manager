@@ -3,6 +3,7 @@ pub mod dashboard;
 pub mod dialogs;
 pub mod format;
 pub mod icons;
+pub mod incoming_window;
 pub mod inspector;
 pub mod markdown;
 pub mod mini_window;

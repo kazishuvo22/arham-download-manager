@@ -265,7 +265,11 @@ fn try_launch_gui(endpoint_path: &Path) -> bool {
     if !candidate.exists() {
         return false;
     }
-    if std::process::Command::new(candidate).spawn().is_err() {
+    if std::process::Command::new(candidate)
+        .arg("--minimized")
+        .spawn()
+        .is_err()
+    {
         return false;
     }
 

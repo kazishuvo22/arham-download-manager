@@ -27,7 +27,7 @@ fn main() -> eframe::Result<()> {
         .iter()
         .find(|a| a.starts_with("http://") || a.starts_with("https://"))
         .cloned();
-    let start_minimized = start_minimized_arg && initial_url.is_none();
+    let start_minimized = start_minimized_arg;
 
     let Some(_single_instance_guard) = single_instance::SingleInstanceGuard::try_acquire() else {
         let _ = single_instance::activate_existing_instance(
