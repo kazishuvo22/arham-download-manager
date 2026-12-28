@@ -76,12 +76,16 @@ A lightweight, super-fast, cross-platform (Windows, macOS, Linux) multi-threaded
 ## Installation
 
 ### Windows
-- **Graphical Installer (Recommended):** Run `dist/ArhamDownloadManager-0.5.1-Setup.exe` (self-extracting `adm-setup` wizard). Supports custom install directory, Start Menu & Desktop shortcuts, optional start-with-Windows registration, adding `adm.exe` to user `PATH`, registering the browser native host, and clean uninstallation via Windows **Installed Apps** (keeps user data by default).
-- **Portable Bundle:** Extract `dist/arham-download-manager-0.5.1-windows-x64.zip` and optionally run `install.ps1` / `uninstall.ps1`.
+- **Graphical Installer (Recommended):** Run `dist/ArhamDownloadManager-0.5.2-Setup.exe` (self-extracting `adm-setup` wizard). Supports custom install directory, Start Menu & Desktop shortcuts, optional start-with-Windows registration, adding `adm.exe` to user `PATH`, registering the browser native host, and clean uninstallation via Windows **Installed Apps** (keeps user data by default).
+- **Portable Bundle:** Extract `dist/arham-download-manager-0.5.2-windows-x64.zip` and optionally run `install.ps1` / `uninstall.ps1`.
 - **Optional MSI / Inno Setup:** Packaging templates are included at `packaging/windows/arham-download-manager.wxs` (WiX v4) and `packaging/windows/arham-download-manager.iss` (Inno Setup 6).
 
 ### macOS
 - Package or download `Arham Download Manager.app` / `.dmg` / `.tar.gz` built via `packaging/macos/package-macos.sh`.
+- **First launch (unsigned release builds):** GitHub Releases builds without an Apple Developer ID are ad-hoc signed so Apple Silicon (`arm64`) recognizes a valid bundle seal. If macOS still warns on first launch, open **System Settings → Privacy & Security → Open Anyway**, or run:
+  ```bash
+  xattr -dr com.apple.quarantine "/Applications/Arham Download Manager.app"
+  ```
 
 ### Linux
 - Install the `.deb` package, extract the portable `.tar.gz` (with `install.sh` / `uninstall.sh`), or build an optional `.AppImage` via `packaging/linux/package-linux.sh`.

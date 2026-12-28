@@ -5,6 +5,15 @@ All notable changes to **Arham Download Manager** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.2] - 2026-12-28
+
+### Added
+- **Independent per-download Start Download popup windows (`adm-gui`, `adm-native-host`):** Each incoming download link (browser extension, clipboard, or CLI) now opens its own staggered, borderless native **Start Download** window (`show_viewport_deferred`) with draggable title bar, **Minimize (`_`)**, **Close (`X`)**, resize edges, and live probe status — without waking or showing a hidden Main Window. Cold launches from the browser extension now pass `--minimized` so only the Start Download window appears.
+- **Minimize button on Download Complete popups (`adm-gui`):** Added a **Minimize (`_`)** button directly beside **Close (`X`)** in the title bar of each per-file completion box so it can be minimized to the taskbar/dock without dismissing it.
+
+### Fixed
+- **macOS Apple Silicon (`arm64`) app bundle packaging (`packaging/macos/package-macos.sh`):** Stripped stray `.DS_Store` and extended attributes (`xattr -cr`), verified Mach-O slice architectures (`lipo -archs`), applied clean inside-out ad-hoc `codesign --force --sign -` when no Developer ID identity is configured followed by `codesign --verify --deep --strict --verbose=2`, prevented AppleDouble `._*` entries in tarballs (`COPYFILE_DISABLE=1`), and staged `.app` + `/Applications` symlink inside a clean folder for `hdiutil create`.
+
 ## [0.5.1] - 2026-12-27
 
 ### Added

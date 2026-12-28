@@ -26,7 +26,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "adm-cli"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "adm-core",
  "clap",
@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "adm-core"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "reqwest",
  "rusqlite",
@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "adm-gui"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "adm-core",
  "arboard",
@@ -63,7 +63,7 @@ dependencies = [
 
 [[package]]
 name = "adm-native-host"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "adm-core",
  "serde",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "adm-setup"
-version = "0.5.1"
+version = "0.5.2"
 dependencies = [
  "eframe",
  "flate2",
