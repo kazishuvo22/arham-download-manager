@@ -5,6 +5,16 @@ All notable changes to **Arham Download Manager** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.3] - 2026-12-29
+
+### Added
+- **Resizable, persisted download table columns (`adm-gui`):** Drag any column header divider left or right to resize `Filename`, `Category`, `Status`, `Progress`, `Size`, `Speed`, or `ETA` (double-click a divider to reset it). Your last-set column widths are saved in `gui_settings.json` and restored across restarts.
+- **Duplicate completed-file confirmation popup (`adm-core`, `adm-gui`):** Downloading a file that already exists in the same folder (whether completed in history or already present on disk) opens an independent native confirmation window asking whether to **Restart from Beginning**, **Open File**, or **Cancel** instead of silently overwriting.
+- **Resume-recovery & Refresh Link popup (`adm-core`, `adm-gui`):** When downloading the same file that is queued, paused, or failed, Arham now resumes from the saved progress instead of creating a duplicate. If the saved link cannot resume (e.g., expired `403`/`404` URL), it opens an independent **Refresh Link** window where you can paste a new download URL (validated for range support and matching size) and resume without losing downloaded bytes, or **Restart from Beginning**. Also added manual **Refresh Link...** actions to the row context menu, inspector bar, and mini progress window.
+
+### Fixed
+- **Clean percent-encoded filenames (`adm-core::probe`, `adm-core::ipc`, `adm-core::queue`):** Repeatedly decodes percent-encoded sequences (including `%20`, `%5B`, `%5D`, UTF-8 sequences, and double-encoded `%2520`) in `Content-Disposition` (both `filename*=` and plain `filename=`), URL path segments, query parameters (`filename`/`file`/`name`), and IPC filename hints, while collapsing whitespace and trimming trailing spaces/dots.
+
 ## [0.5.2] - 2026-12-28
 
 ### Added
