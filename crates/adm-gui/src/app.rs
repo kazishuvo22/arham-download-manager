@@ -11,8 +11,9 @@ use adm_core::browser::{
 use adm_core::probe::extract_filename;
 use adm_core::{
     apply_downloaded_update, check_for_update, default_ipc_endpoint_path,
-    download_and_verify_update, probe_url, ApplyOutcome, DownloadConfig, DownloadEngine,
-    DownloadManager, FileCategory, IncomingDownload, IpcServer, ReleaseUpdate,
+    download_and_verify_update, probe_url, ApplyOutcome, CompletedDuplicatePrompt, DownloadConfig,
+    DownloadEngine, DownloadManager, DuplicateMatch, FileCategory, IncomingDownload, IpcServer,
+    ReleaseUpdate, ResumeFailureEvent,
 };
 use eframe::egui;
 use tokio::runtime::Runtime;
@@ -20,7 +21,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 use crate::clipboard::ClipboardWatcher;
 use crate::icon::generate_app_icon_rgba;
-use crate::prefs::{AppearanceSettings, GuiPrefs};
+use crate::prefs::{AppearanceSettings, GuiPrefs, TableColumnWidths};
 use crate::theme::{apply_theme, Palette, ThemeMode};
 use crate::tray::{TrayAction, TrayController};
 use crate::ui::complete_window::{
@@ -30,6 +31,9 @@ use crate::ui::dashboard::{self, RowAction};
 use crate::ui::dialogs::{
     self, AddUrlAction, AddUrlDialog, BatchDialog, ExtensionSetupAction, ExtensionSetupDialog,
     RemoveConfirmAction, RemoveConfirmDialog, UpdateDialog, UpdateDialogAction, UpdateDialogState,
+};
+use crate::ui::duplicate_window::{
+    self, duplicate_viewport_id_for, DuplicateCompletedEvent, DuplicateSharedState,
 };
 use crate::ui::format::{open_containing_folder, open_file};
 use crate::ui::incoming_window::{
@@ -76,6 +80,8 @@ pub struct AdmApp {
     flyout_shared: Arc<Mutex<TrayFlyoutState>>,
     incoming_shared: Arc<Mutex<IncomingSharedState>>,
     pending_focus_incoming_ids: Vec<u64>,
+    duplicate_shared: Arc<Mutex<DuplicateSharedState>>,
+    pending_focus_duplicate_ids: Vec<u64>,
     app_icon: Arc<egui::IconData>,
     main_hwnd: Option<isize>,
     pub mini_shared: Arc<Mutex<MiniSharedState>>,
@@ -86,6 +92,7 @@ pub struct AdmApp {
     pub search_query: String,
     pub theme_mode: ThemeMode,
     pub appearance: AppearanceSettings,
+    pub table_columns: TableColumnWidths,
     pub add_dialog: AddUrlDialog,
     pub batch_dialog: BatchDialog,
     pub settings_dialog: SettingsDialog,
@@ -146,6 +153,7 @@ impl AdmApp {
         let complete_shared = Arc::new(Mutex::new(CompleteSharedState::new(initial_pal)));
         let flyout_shared = Arc::new(Mutex::new(TrayFlyoutState::new(initial_pal)));
         let incoming_shared = Arc::new(Mutex::new(IncomingSharedState::new(initial_pal)));
+        let duplicate_shared = Arc::new(Mutex::new(DuplicateSharedState::new(initial_pal)));
         let tray = TrayController::try_new(
             cc.egui_ctx.clone(),
             manager.clone(),
@@ -195,6 +203,7 @@ impl AdmApp {
             auto_check_updates: prefs.auto_check_updates,
             skipped_update_version: prefs.skipped_update_version.clone(),
             appearance: appearance.clone(),
+            table_columns: prefs.table_columns.sanitized(),
         };
         let (ipc_notify_tx, ipc_notify_rx) = tokio_mpsc::unbounded_channel();
         let (ipc_incoming_tx, ipc_incoming_rx) = tokio_mpsc::unbounded_channel();
@@ -247,11 +256,14 @@ impl AdmApp {
             flyout_shared,
             incoming_shared,
             pending_focus_incoming_ids: Vec::new(),
+            duplicate_shared,
+            pending_focus_duplicate_ids: Vec::new(),
             status_filter: StatusFilter::All,
             category_filter: FileCategory::All,
             search_query: String::new(),
             theme_mode,
             appearance,
+            table_columns: prefs.table_columns.sanitized(),
             add_dialog: AddUrlDialog::new(default_download_dir.clone(), default_conns),
             batch_dialog: BatchDialog::new(default_download_dir, default_conns),
             settings_dialog: SettingsDialog::new(&settings_prefs),
@@ -440,6 +452,7 @@ impl AdmApp {
             auto_check_updates: self.auto_check_updates,
             skipped_update_version: self.skipped_update_version.clone(),
             appearance: self.appearance.sanitized(),
+            table_columns: self.table_columns.sanitized(),
         }
     }
 
@@ -719,13 +732,8 @@ impl eframe::App for AdmApp {
                     max_connections: self.manager.default_connections(),
                     ..Default::default()
                 };
-                if let Ok(id) =
-                    self.manager
-                        .enqueue(url, self.default_download_dir.clone(), Some(cfg))
-                {
-                    self.select_single(id);
-                    self.status_toast = Some("Started download from clipboard URL".into());
-                }
+                let _ =
+                    self.submit_download(url, self.default_download_dir.clone(), None, cfg, true);
                 if !self.main_hidden_in_tray || !self.show_mini_progress_window {
                     self.show_main_window(ctx);
                 }
@@ -760,6 +768,64 @@ impl eframe::App for AdmApp {
                     self.select_single(id);
                     self.status_toast = Some("Saved to queue for later".into());
                 }
+                IncomingCompletedEvent::FocusExisting(id) => {
+                    self.select_single(id);
+                    self.status_toast = Some("This download is already in the list".into());
+                }
+                IncomingCompletedEvent::ResumedExisting(id) => {
+                    if let Ok(mut s) = self.mini_shared.lock() {
+                        s.dismissed_ids.remove(&id);
+                    }
+                    self.select_single(id);
+                    self.status_toast = Some("Resumed existing download".into());
+                }
+                IncomingCompletedEvent::PromptAlreadyCompleted(prompt) => {
+                    if let Ok(mut s) = self.duplicate_shared.lock() {
+                        let slot_id = s.open_already_completed(*prompt);
+                        self.pending_focus_duplicate_ids.push(slot_id);
+                    }
+                }
+            }
+        }
+
+        // Sync duplicate/recovery popup palette & drain core failure/duplicate events.
+        let dup_events = if let Ok(mut s) = self.duplicate_shared.lock() {
+            s.palette = pal;
+            std::mem::take(&mut s.completed_events)
+        } else {
+            Vec::new()
+        };
+        for ev in dup_events {
+            match ev {
+                DuplicateCompletedEvent::Restarted(id) => {
+                    self.known_completed_ids.remove(&id);
+                    if let Ok(mut s) = self.mini_shared.lock() {
+                        s.dismissed_ids.remove(&id);
+                    }
+                    self.select_single(id);
+                }
+                DuplicateCompletedEvent::StartedFresh(id) => {
+                    self.select_single(id);
+                }
+                DuplicateCompletedEvent::RefreshedAndResumed(id) => {
+                    if let Ok(mut s) = self.mini_shared.lock() {
+                        s.dismissed_ids.remove(&id);
+                    }
+                    self.select_single(id);
+                    self.status_toast = Some("Refreshed link and resumed download".into());
+                }
+            }
+        }
+        for failure in self.manager.drain_resume_failures() {
+            if let Ok(mut s) = self.duplicate_shared.lock() {
+                let slot_id = s.open_resume_recovery(failure);
+                self.pending_focus_duplicate_ids.push(slot_id);
+            }
+        }
+        for prompt in self.manager.drain_completed_duplicate_prompts() {
+            if let Ok(mut s) = self.duplicate_shared.lock() {
+                let slot_id = s.open_already_completed(prompt);
+                self.pending_focus_duplicate_ids.push(slot_id);
             }
         }
         let flyout_action = if let Ok(mut s) = self.flyout_shared.lock() {
@@ -795,13 +861,17 @@ impl eframe::App for AdmApp {
                 TrayFlyoutAction::PauseAll => self.manager.pause_all(),
             }
         }
-        // Sync palette & drain any restart/show-main triggers emitted by deferred mini windows.
+        // Sync palette & drain any restart/refresh-link/show-main triggers emitted by mini windows.
         let mut mini_restarted = Vec::new();
+        let mut mini_refresh_link = Vec::new();
         let mut shown_from_mini = false;
         if let Ok(mut s) = self.mini_shared.lock() {
             s.palette = pal;
             if !s.restarted_ids.is_empty() {
                 mini_restarted.append(&mut s.restarted_ids);
+            }
+            if !s.refresh_link_ids.is_empty() {
+                mini_refresh_link.append(&mut s.refresh_link_ids);
             }
             if s.main_shown_from_mini {
                 s.main_shown_from_mini = false;
@@ -813,6 +883,9 @@ impl eframe::App for AdmApp {
         }
         for id in mini_restarted {
             self.known_completed_ids.remove(&id);
+        }
+        for id in mini_refresh_link {
+            self.open_refresh_link_prompt(&id);
         }
 
         // Auto-open independent mini progress windows for newly active downloads (unless dismissed).
@@ -1013,6 +1086,7 @@ impl eframe::App for AdmApp {
                         self.known_completed_ids.remove(&id);
                         let _ = self.manager.restart(&id);
                     }
+                    InspectorAction::RefreshLink(id) => self.open_refresh_link_prompt(&id),
                     InspectorAction::Cancel(id) => self.manager.cancel(&id),
                     InspectorAction::SetSpeedLimit { id, bps } => {
                         self.manager.set_download_speed_limit(&id, bps);
@@ -1067,14 +1141,19 @@ impl eframe::App for AdmApp {
                     .inner_margin(egui::Margin::same(12)),
             )
             .show(ctx, |ui| {
-                if let Some(row_action) = dashboard::show(
+                let (row_action, columns_changed) = dashboard::show(
                     ui,
                     &filtered,
                     &self.selected_ids,
                     sel,
                     &mut self.search_query,
+                    &mut self.table_columns,
                     pal,
-                ) {
+                );
+                if columns_changed {
+                    self.persist_prefs();
+                }
+                if let Some(row_action) = row_action {
                     match row_action {
                         RowAction::SelectSingle(id) => self.select_single(id),
                         RowAction::ToggleSelect(id) => {
@@ -1140,6 +1219,7 @@ impl eframe::App for AdmApp {
                             self.known_completed_ids.remove(&id);
                             let _ = self.manager.restart(&id);
                         }
+                        RowAction::RefreshLink(id) => self.open_refresh_link_prompt(&id),
                         RowAction::Cancel(id) => self.manager.cancel(&id),
                         RowAction::Remove(id) => {
                             self.request_remove_many(vec![id], &all_items);
@@ -1203,25 +1283,32 @@ impl eframe::App for AdmApp {
                     url,
                     output_dir,
                     config,
-                } => match self.manager.enqueue(url, output_dir, Some(*config)) {
-                    Ok(id) => {
-                        self.select_single(id);
-                        self.add_dialog.open = false;
+                } => {
+                    let hint = self
+                        .add_dialog
+                        .probe_result
+                        .as_ref()
+                        .map(|p| p.filename.clone());
+                    match self.submit_download(url, output_dir, hint, *config, true) {
+                        Ok(()) => self.add_dialog.open = false,
+                        Err(e) => self.add_dialog.error = Some(e),
                     }
-                    Err(e) => self.add_dialog.error = Some(e.to_string()),
-                },
+                }
                 AddUrlAction::DownloadLater {
                     url,
                     output_dir,
                     config,
-                } => match self.manager.enqueue_paused(url, output_dir, Some(*config)) {
-                    Ok(id) => {
-                        self.select_single(id);
-                        self.add_dialog.open = false;
-                        self.status_toast = Some("Saved to queue for later".into());
+                } => {
+                    let hint = self
+                        .add_dialog
+                        .probe_result
+                        .as_ref()
+                        .map(|p| p.filename.clone());
+                    match self.submit_download(url, output_dir, hint, *config, false) {
+                        Ok(()) => self.add_dialog.open = false,
+                        Err(e) => self.add_dialog.error = Some(e),
                     }
-                    Err(e) => self.add_dialog.error = Some(e.to_string()),
-                },
+                }
             }
         }
 
@@ -1304,6 +1391,7 @@ impl eframe::App for AdmApp {
                     self.skipped_update_version = defaults.skipped_update_version;
                     self.appearance = defaults.appearance.sanitized();
                     self.theme_mode = self.appearance.theme_mode;
+                    self.table_columns = defaults.table_columns.sanitized();
                     apply_theme(ctx, &self.appearance);
                     self.persist_prefs();
                     let synced = self.current_prefs();
@@ -1702,10 +1790,48 @@ impl eframe::App for AdmApp {
             }
         }
 
+        // Register independent duplicate / refresh-link prompts as deferred OS viewports.
+        let visible_duplicate_ids: Vec<(u64, usize, bool)> = self
+            .duplicate_shared
+            .lock()
+            .map(|s| {
+                s.slots
+                    .iter()
+                    .map(|(&id, slot)| (id, slot.slot_index, slot.rendered_once))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let focus_duplicate_ids = std::mem::take(&mut self.pending_focus_duplicate_ids);
+        let mut any_duplicate_unrendered = false;
+        for (slot_id, slot_index, rendered_once) in &visible_duplicate_ids {
+            duplicate_window::ensure_duplicate_viewport_for(
+                ctx,
+                *slot_id,
+                *slot_index,
+                monitor_size,
+                Arc::clone(&self.duplicate_shared),
+                self.manager.clone(),
+                self.rt.handle().clone(),
+                &self.app_icon,
+                self.main_hwnd,
+            );
+            let vp = duplicate_viewport_id_for(*slot_id);
+            if focus_duplicate_ids.contains(slot_id) {
+                ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Focus);
+            }
+            if !rendered_once {
+                any_duplicate_unrendered = true;
+                ctx.request_repaint_of(vp);
+            }
+        }
+
         let any_secondary_unrendered = any_mini_unrendered
             || any_complete_unrendered
             || any_flyout_unrendered
-            || any_incoming_unrendered;
+            || any_incoming_unrendered
+            || any_duplicate_unrendered;
         if any_secondary_unrendered
             && (self.main_hidden_in_tray || !crate::tray::is_native_window_visible(self.main_hwnd))
             && !self.hidden_kick_pending.swap(true, Ordering::SeqCst)
@@ -1723,6 +1849,10 @@ impl eframe::App for AdmApp {
 
         let mini_visible = !visible_mini_ids.is_empty();
         let incoming_probing = self.incoming_shared.lock().is_ok_and(|s| s.any_probing());
+        let duplicate_validating = self
+            .duplicate_shared
+            .lock()
+            .is_ok_and(|s| s.any_validating());
         let updating = self.update_progress_rx.is_some() || self.update_check_rx.is_some();
         let interval = if any_secondary_unrendered {
             Duration::from_millis(33)
@@ -1731,6 +1861,7 @@ impl eframe::App for AdmApp {
             || flyout_visible
             || self.add_dialog.probing
             || incoming_probing
+            || duplicate_validating
             || updating
         {
             Duration::from_millis(66)
@@ -1748,6 +1879,113 @@ impl eframe::App for AdmApp {
         self.manager.pause_all();
         self.tray = None;
         self.ipc_server = None;
+    }
+}
+
+impl AdmApp {
+    fn open_refresh_link_prompt(&mut self, id: &str) {
+        let Some(item) = self.manager.get_item(id) else {
+            return;
+        };
+        let reason = item
+            .error_message
+            .clone()
+            .unwrap_or_else(|| "Paste a refreshed download link to resume this download.".into());
+        let ev = ResumeFailureEvent {
+            download_id: item.id,
+            filename: item.filename,
+            file_path: item.file_path,
+            current_url: item.url,
+            candidate_url: None,
+            downloaded_bytes: item.downloaded_bytes,
+            total_bytes: item.total_bytes,
+            reason,
+        };
+        if let Ok(mut s) = self.duplicate_shared.lock() {
+            let slot_id = s.open_resume_recovery(ev);
+            self.pending_focus_duplicate_ids.push(slot_id);
+        }
+    }
+
+    fn submit_download(
+        &mut self,
+        url: String,
+        output_dir: PathBuf,
+        filename_hint: Option<String>,
+        config: DownloadConfig,
+        start_immediately: bool,
+    ) -> Result<(), String> {
+        if let Some(dup) = self
+            .manager
+            .find_duplicate(&url, &output_dir, filename_hint.as_deref())
+        {
+            match dup {
+                DuplicateMatch::AlreadyCompleted {
+                    existing_id,
+                    filename,
+                    file_path,
+                    file_size,
+                } => {
+                    if let Ok(mut s) = self.duplicate_shared.lock() {
+                        let slot_id = s.open_already_completed(CompletedDuplicatePrompt {
+                            existing_id,
+                            filename,
+                            file_path,
+                            file_size,
+                            new_url: url,
+                            output_dir,
+                            new_config: config,
+                        });
+                        self.pending_focus_duplicate_ids.push(slot_id);
+                    }
+                    return Ok(());
+                }
+                DuplicateMatch::AlreadyActive { existing_id, .. } => {
+                    self.select_single(existing_id);
+                    self.status_toast = Some("This download is already active".into());
+                    return Ok(());
+                }
+                DuplicateMatch::Resumable {
+                    existing_id,
+                    existing_url,
+                    ..
+                } => {
+                    if start_immediately {
+                        let candidate = (url != existing_url).then_some((url, config));
+                        self.manager
+                            .try_resume_existing(&existing_id, candidate)
+                            .map_err(|e| e.to_string())?;
+                        if let Ok(mut s) = self.mini_shared.lock() {
+                            s.dismissed_ids.remove(&existing_id);
+                        }
+                        self.select_single(existing_id);
+                        self.status_toast = Some("Resumed existing download".into());
+                    } else {
+                        self.select_single(existing_id);
+                        self.status_toast = Some("This download is already in the queue".into());
+                    }
+                    return Ok(());
+                }
+            }
+        }
+
+        let res = if start_immediately {
+            self.manager
+                .enqueue_with_filename(url, output_dir, filename_hint, Some(config))
+        } else {
+            self.manager
+                .enqueue_paused_with_filename(url, output_dir, filename_hint, Some(config))
+        };
+        match res {
+            Ok(id) => {
+                self.select_single(id);
+                if !start_immediately {
+                    self.status_toast = Some("Saved to queue for later".into());
+                }
+                Ok(())
+            }
+            Err(e) => Err(e.to_string()),
+        }
     }
 }
 

@@ -11,6 +11,7 @@ pub enum InspectorAction {
     Pause(String),
     Resume(String),
     Restart(String),
+    RefreshLink(String),
     Cancel(String),
     SetSpeedLimit { id: String, bps: u64 },
     OpenFile(std::path::PathBuf),
@@ -104,6 +105,13 @@ pub fn show(
                                 .clicked()
                             {
                                 action = Some(InspectorAction::Restart(item.id.clone()));
+                            }
+                            if item.status != DownloadStatus::Completed
+                                && icon_button(ui, IconKind::External, "Refresh Link", true, pal)
+                                    .on_hover_text("Paste a new download link and resume")
+                                    .clicked()
+                            {
+                                action = Some(InspectorAction::RefreshLink(item.id.clone()));
                             }
                             if icon_button(ui, IconKind::Copy, "Copy URL", true, pal).clicked() {
                                 action = Some(InspectorAction::CopyUrl(item.url.clone()));

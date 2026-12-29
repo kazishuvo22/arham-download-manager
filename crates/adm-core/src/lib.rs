@@ -30,8 +30,10 @@ pub use ipc::{
     default_ipc_endpoint_path, read_endpoint, IncomingDownload, IpcClient, IpcEndpoint,
     IpcEnvelope, IpcRequest, IpcResponse, IpcServer,
 };
-pub use probe::{probe_url, ProbeResult};
-pub use queue::{DownloadManager, ManagedDownload};
+pub use probe::{clean_filename, probe_url, ProbeResult};
+pub use queue::{
+    CompletedDuplicatePrompt, DownloadManager, DuplicateMatch, ManagedDownload, ResumeFailureEvent,
+};
 pub use scheduler::SegmentCoordinator;
 pub use state::{default_state_db_path, DownloadRecord, DownloadStatus, SegmentRecord, StateStore};
 pub use storage::{finalize, temp_part_path, PositionalWriter};

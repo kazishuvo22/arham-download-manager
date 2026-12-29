@@ -150,6 +150,7 @@ impl StateStore {
                 etag, last_modified, accept_ranges, status, created_at, updated_at
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
             ON CONFLICT(id) DO UPDATE SET
+                url           = excluded.url,
                 final_url     = excluded.final_url,
                 file_path     = excluded.file_path,
                 temp_path     = excluded.temp_path,
@@ -184,6 +185,35 @@ impl StateStore {
         conn.execute(
             "UPDATE downloads SET status = ?1, updated_at = ?2 WHERE id = ?3",
             params![status.as_str(), now_unix_secs(), id],
+        )?;
+        Ok(())
+    }
+
+    /// Updates a download's URL and validators without touching its saved segments or paths.
+    pub fn update_download_link(
+        &self,
+        id: &str,
+        url: &str,
+        final_url: &str,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+        accept_ranges: bool,
+    ) -> Result<()> {
+        let conn = self.conn.lock().expect("state db mutex poisoned");
+        conn.execute(
+            "UPDATE downloads
+             SET url = ?1, final_url = ?2, etag = ?3, last_modified = ?4,
+                 accept_ranges = ?5, updated_at = ?6
+             WHERE id = ?7",
+            params![
+                url,
+                final_url,
+                etag,
+                last_modified,
+                if accept_ranges { 1i64 } else { 0i64 },
+                now_unix_secs(),
+                id,
+            ],
         )?;
         Ok(())
     }

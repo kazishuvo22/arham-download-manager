@@ -45,6 +45,52 @@ impl AppearanceSettings {
     }
 }
 
+/// Persisted widths for the resizable columns in the main download table.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TableColumnWidths {
+    pub filename: f32,
+    pub category: f32,
+    pub status: f32,
+    pub progress: f32,
+    pub size: f32,
+    pub speed: f32,
+    pub eta: f32,
+}
+
+impl Default for TableColumnWidths {
+    fn default() -> Self {
+        Self {
+            filename: 300.0,
+            category: 92.0,
+            status: 96.0,
+            progress: 146.0,
+            size: 148.0,
+            speed: 102.0,
+            eta: 76.0,
+        }
+    }
+}
+
+impl TableColumnWidths {
+    pub fn sanitized(&self) -> Self {
+        let d = Self::default();
+        let clamp_finite = |v: f32, fallback: f32, lo: f32, hi: f32| {
+            let base = if v.is_finite() { v } else { fallback };
+            base.clamp(lo, hi)
+        };
+        Self {
+            filename: clamp_finite(self.filename, d.filename, 120.0, 900.0),
+            category: clamp_finite(self.category, d.category, 64.0, 240.0),
+            status: clamp_finite(self.status, d.status, 72.0, 220.0),
+            progress: clamp_finite(self.progress, d.progress, 90.0, 360.0),
+            size: clamp_finite(self.size, d.size, 90.0, 320.0),
+            speed: clamp_finite(self.speed, d.speed, 70.0, 240.0),
+            eta: clamp_finite(self.eta, d.eta, 54.0, 200.0),
+        }
+    }
+}
+
 /// Persistent desktop GUI preferences stored alongside the SQLite state database.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -64,6 +110,7 @@ pub struct GuiPrefs {
     pub auto_check_updates: bool,
     pub skipped_update_version: Option<String>,
     pub appearance: AppearanceSettings,
+    pub table_columns: TableColumnWidths,
 }
 
 impl Default for GuiPrefs {
@@ -84,6 +131,7 @@ impl Default for GuiPrefs {
             auto_check_updates: true,
             skipped_update_version: None,
             appearance: AppearanceSettings::default(),
+            table_columns: TableColumnWidths::default(),
         }
     }
 }
@@ -112,6 +160,7 @@ impl GuiPrefs {
                 parsed.default_connections = parsed.default_connections.clamp(1, 32);
                 parsed.max_concurrent = parsed.max_concurrent.clamp(1, 8);
                 parsed.appearance = parsed.appearance.sanitized();
+                parsed.table_columns = parsed.table_columns.sanitized();
                 if parsed.download_dir.as_os_str().is_empty() {
                     parsed.download_dir = default_dir;
                 }
@@ -137,6 +186,7 @@ impl GuiPrefs {
             default_connections: self.default_connections.clamp(1, 32),
             max_concurrent: self.max_concurrent.clamp(1, 8),
             appearance: self.appearance.sanitized(),
+            table_columns: self.table_columns.sanitized(),
             ..self.clone()
         };
         let json = serde_json::to_string_pretty(&sanitized)
@@ -200,6 +250,15 @@ mod tests {
                 button_padding_x: 16.0,
                 button_padding_y: 9.0,
             },
+            table_columns: TableColumnWidths {
+                filename: 420.0,
+                category: 110.0,
+                status: 104.0,
+                progress: 180.0,
+                size: 168.0,
+                speed: 120.0,
+                eta: 88.0,
+            },
         };
         let text = serde_json::to_string(&original).unwrap();
         let decoded: GuiPrefs = serde_json::from_str(&text).unwrap();
@@ -217,6 +276,34 @@ mod tests {
         assert!(!decoded.auto_check_updates);
         assert_eq!(decoded.skipped_update_version.as_deref(), Some("0.2.0"));
         assert_eq!(decoded.appearance, original.appearance);
+        assert_eq!(decoded.table_columns, original.table_columns);
+    }
+
+    #[test]
+    fn table_column_widths_clamps_out_of_range_and_non_finite_values() {
+        let raw = TableColumnWidths {
+            filename: 10.0,
+            category: f32::NAN,
+            status: 999.0,
+            progress: f32::INFINITY,
+            size: 15.0,
+            speed: 500.0,
+            eta: 2.0,
+        };
+        let clean = raw.sanitized();
+        assert_eq!(clean.filename, 120.0);
+        assert_eq!(clean.category, TableColumnWidths::default().category);
+        assert_eq!(clean.status, 220.0);
+        assert_eq!(clean.progress, TableColumnWidths::default().progress);
+        assert_eq!(clean.size, 90.0);
+        assert_eq!(clean.speed, 240.0);
+        assert_eq!(clean.eta, 54.0);
+    }
+
+    #[test]
+    fn legacy_prefs_json_defaults_table_columns() {
+        let decoded: GuiPrefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(decoded.table_columns, TableColumnWidths::default());
     }
 
     #[test]

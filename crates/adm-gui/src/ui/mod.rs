@@ -1,6 +1,7 @@
 pub mod complete_window;
 pub mod dashboard;
 pub mod dialogs;
+pub mod duplicate_window;
 pub mod format;
 pub mod icons;
 pub mod incoming_window;

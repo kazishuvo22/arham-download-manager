@@ -215,7 +215,7 @@ pub fn parse_content_range(value: &str) -> Option<u64> {
 pub fn extract_filename(content_disposition: Option<&str>, url: &str) -> String {
     if let Some(cd) = content_disposition {
         if let Some(name) = parse_content_disposition_filename(cd) {
-            let cleaned = sanitize_filename(&name);
+            let cleaned = clean_filename(&name);
             if !cleaned.is_empty() {
                 return cleaned;
             }
@@ -223,19 +223,39 @@ pub fn extract_filename(content_disposition: Option<&str>, url: &str) -> String 
     }
 
     if let Ok(parsed) = Url::parse(url) {
-        if let Some(seg) = parsed
+        let seg_candidate = parsed
             .path_segments()
             .and_then(|mut segs| segs.rfind(|s| !s.is_empty()))
-        {
-            let decoded = percent_decode(seg);
-            let cleaned = sanitize_filename(&decoded);
-            if !cleaned.is_empty() {
-                return cleaned;
+            .map(clean_filename)
+            .filter(|s| !s.is_empty());
+
+        let seg_has_ext = seg_candidate.as_deref().is_some_and(has_file_extension);
+
+        if !seg_has_ext {
+            for (k, v) in parsed.query_pairs() {
+                let key = k.to_ascii_lowercase();
+                if matches!(key.as_str(), "filename" | "file" | "name") {
+                    let cleaned = clean_filename(&v);
+                    if !cleaned.is_empty() {
+                        return cleaned;
+                    }
+                }
             }
+        }
+
+        if let Some(cleaned) = seg_candidate {
+            return cleaned;
         }
     }
 
     "download.bin".to_string()
+}
+
+fn has_file_extension(name: &str) -> bool {
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    !ext.is_empty() && ext.len() <= 10 && ext.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 fn parse_content_disposition_filename(header: &str) -> Option<String> {
@@ -257,19 +277,39 @@ fn parse_content_disposition_filename(header: &str) -> Option<String> {
             } else {
                 stripped
             };
-            let decoded = percent_decode(encoded);
+            let decoded = percent_decode_repeatedly(encoded);
             if !decoded.trim().is_empty() {
                 return Some(decoded);
             }
         } else if key == "filename" {
             let unquoted = val.trim_matches('"').trim();
             if !unquoted.is_empty() {
-                quoted_or_plain = Some(unquoted.to_string());
+                quoted_or_plain = Some(percent_decode_repeatedly(unquoted));
             }
         }
     }
 
     quoted_or_plain
+}
+
+/// Decodes percent-encoded sequences (including double-encoded names like `%2520`) and sanitizes
+/// the resulting filename so it is clean and safe on Windows, macOS, and Linux filesystems.
+pub fn clean_filename(raw: &str) -> String {
+    sanitize_filename(&percent_decode_repeatedly(raw))
+}
+
+/// Repeatedly applies UTF-8 safe percent-decoding (up to 3 passes, stopping early when unchanged)
+/// while leaving literal `%` (e.g. `100%_off`) and `+` (e.g. `C++`) intact.
+pub fn percent_decode_repeatedly(input: &str) -> String {
+    let mut cur = input.to_string();
+    for _ in 0..3 {
+        let next = percent_decode(&cur);
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    cur
 }
 
 /// Sanitizes a filename so it is safe on Windows, macOS, and Linux filesystems.
@@ -278,13 +318,25 @@ pub fn sanitize_filename(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
 
     let mut out = String::with_capacity(base.len());
+    let mut prev_space = false;
     for ch in base.chars() {
-        let invalid =
-            ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*');
-        if invalid {
-            out.push('_');
+        let mapped = if ch == '\t' || ch == '\r' || ch == '\n' {
+            ' '
+        } else if ch.is_control()
+            || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        {
+            '_'
         } else {
-            out.push(ch);
+            ch
+        };
+        if mapped == ' ' {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(mapped);
+            prev_space = false;
         }
     }
 
@@ -406,5 +458,30 @@ mod tests {
         assert_eq!(sanitize_filename(r"C:\temp\a<b>c.bin"), "a_b_c.bin");
         assert_eq!(sanitize_filename("CON.txt"), "_CON.txt");
         assert_eq!(sanitize_filename("file.zip... "), "file.zip");
+    }
+
+    #[test]
+    fn cleans_percent_encoded_and_double_encoded_filenames() {
+        assert_eq!(
+            clean_filename("Sultan%20Salahuddin%20Ayyubi%20(2026)-S02-%5BEp-04%5D-MovieLinkHub.com-Bangla%20Dubbed-BongoBD-WEB.DL-1080p "),
+            "Sultan Salahuddin Ayyubi (2026)-S02-[Ep-04]-MovieLinkHub.com-Bangla Dubbed-BongoBD-WEB.DL-1080p"
+        );
+        assert_eq!(
+            extract_filename(
+                Some(r#"attachment; filename="Sultan%20Salahuddin%20%5BEp-04%5D.mp4""#),
+                "https://example.com/get?id=1"
+            ),
+            "Sultan Salahuddin [Ep-04].mp4"
+        );
+        assert_eq!(
+            clean_filename("show%2520%255BEp-04%255D.mkv"),
+            "show [Ep-04].mkv"
+        );
+        assert_eq!(clean_filename("100%_done.zip"), "100%_done.zip");
+        assert_eq!(clean_filename("C++_Guide.pdf"), "C++_Guide.pdf");
+        assert_eq!(
+            extract_filename(None, "https://example.com/dl?file=my%20movie.mp4"),
+            "my movie.mp4"
+        );
     }
 }

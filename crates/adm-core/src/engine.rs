@@ -9,7 +9,7 @@ use tokio::task::JoinSet;
 use crate::config::DownloadConfig;
 use crate::error::{AdmError, Result};
 use crate::hls::{download_hls, is_hls_url_or_type};
-use crate::probe::{build_header_map, probe_url};
+use crate::probe::{build_header_map, probe_url, ProbeResult};
 use crate::scheduler::SegmentCoordinator;
 use crate::state::{
     default_state_db_path, now_unix_secs, DownloadRecord, DownloadStatus, StateStore,
@@ -219,6 +219,60 @@ impl DownloadEngine {
             self.run_single_stream(client, record, config, writer, store, progress_tx, control)
                 .await
         }
+    }
+
+    /// Validates that `new_url` can safely resume an existing download and updates its stored
+    /// link/validators without discarding saved segments or the partial `.admpart` file.
+    pub async fn validate_refreshed_link(
+        &self,
+        download_id: &str,
+        new_url: &str,
+        config: &DownloadConfig,
+    ) -> Result<ProbeResult> {
+        let new_url = new_url.trim();
+        if !new_url.starts_with("http://") && !new_url.starts_with("https://") {
+            return Err(AdmError::InvalidUrl(format!(
+                "URL must start with http:// or https://: {new_url}"
+            )));
+        }
+        let mut cfg = config.clone();
+        cfg.validate()?;
+        let db_path = cfg
+            .state_db_path
+            .clone()
+            .unwrap_or_else(default_state_db_path);
+        let store = StateStore::open(&db_path)?;
+
+        let (record, segments) = store
+            .get_download(download_id)?
+            .ok_or_else(|| AdmError::StateNotFound(download_id.to_string()))?;
+
+        let client = Self::build_client(&cfg)?;
+        let probe = probe_url(&client, new_url, &cfg.headers).await?;
+
+        let has_partial = !segments.is_empty() && Path::new(&record.temp_path).exists();
+        if has_partial {
+            if !probe.accept_ranges {
+                return Err(AdmError::InvalidConfig(
+                    "refreshed link does not support byte-range resume; restart from beginning instead".into(),
+                ));
+            }
+            if let (Some(old), Some(new)) = (record.total_size, probe.total_size) {
+                if old != new {
+                    return Err(AdmError::RemoteFileChanged);
+                }
+            }
+        }
+
+        store.update_download_link(
+            download_id,
+            new_url,
+            &probe.final_url,
+            probe.etag.as_deref(),
+            probe.last_modified.as_deref(),
+            probe.accept_ranges,
+        )?;
+        Ok(probe)
     }
 
     /// Resumes a previously paused or interrupted download by its persisted `download_id`.

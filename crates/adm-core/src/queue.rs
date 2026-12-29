@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use tokio::runtime::Handle;
@@ -9,11 +9,60 @@ use crate::category::FileCategory;
 use crate::config::DownloadConfig;
 use crate::engine::{generate_download_id, ControlHandle, DownloadEngine};
 use crate::error::{AdmError, Result};
-use crate::probe::extract_filename;
+use crate::probe::{clean_filename, extract_filename};
 use crate::state::{now_unix_secs, DownloadRecord, DownloadStatus, StateStore};
 use crate::telemetry::{DownloadSnapshot, SegmentSnapshot};
 
 const MAX_SPEED_HISTORY: usize = 60;
+
+/// Result of checking whether an incoming download duplicates an existing entry or local file.
+#[derive(Debug, Clone)]
+pub enum DuplicateMatch {
+    AlreadyCompleted {
+        existing_id: Option<String>,
+        filename: String,
+        file_path: PathBuf,
+        file_size: u64,
+    },
+    AlreadyActive {
+        existing_id: String,
+        filename: String,
+    },
+    Resumable {
+        existing_id: String,
+        filename: String,
+        file_path: PathBuf,
+        status: DownloadStatus,
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+        existing_url: String,
+    },
+}
+
+/// Emitted when resuming a queued/paused/failed download cannot continue from saved state.
+#[derive(Debug, Clone)]
+pub struct ResumeFailureEvent {
+    pub download_id: String,
+    pub filename: String,
+    pub file_path: PathBuf,
+    pub current_url: String,
+    pub candidate_url: Option<String>,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub reason: String,
+}
+
+/// Queued confirmation prompt when a duplicate targets a file already completed on disk.
+#[derive(Debug, Clone)]
+pub struct CompletedDuplicatePrompt {
+    pub existing_id: Option<String>,
+    pub filename: String,
+    pub file_path: PathBuf,
+    pub file_size: u64,
+    pub new_url: String,
+    pub output_dir: PathBuf,
+    pub new_config: DownloadConfig,
+}
 
 /// Cloneable UI-friendly snapshot of a managed download item.
 #[derive(Debug, Clone)]
@@ -53,6 +102,8 @@ struct PendingLaunch {
     output_path: PathBuf,
     config: DownloadConfig,
     is_resume: bool,
+    was_resume_attempt: bool,
+    candidate_refresh: Option<(String, DownloadConfig)>,
     control: ControlHandle,
 }
 
@@ -63,6 +114,10 @@ struct ManagerInner {
     output_paths: HashMap<String, PathBuf>,
     active_handles: HashMap<String, ControlHandle>,
     pending_restarts: HashSet<String>,
+    resume_attempt_ids: HashSet<String>,
+    candidate_refresh: HashMap<String, (String, DownloadConfig)>,
+    resume_failures: Vec<ResumeFailureEvent>,
+    completed_duplicate_prompts: Vec<CompletedDuplicatePrompt>,
     per_item_limits: HashMap<String, u64>,
     max_concurrent: usize,
     global_speed_limit_bps: u64,
@@ -178,6 +233,10 @@ impl DownloadManager {
                 output_paths,
                 active_handles: HashMap::new(),
                 pending_restarts: HashSet::new(),
+                resume_attempt_ids: HashSet::new(),
+                candidate_refresh: HashMap::new(),
+                resume_failures: Vec::new(),
+                completed_duplicate_prompts: Vec::new(),
                 per_item_limits: HashMap::new(),
                 max_concurrent: max_concurrent.clamp(1, 8),
                 global_speed_limit_bps: global_limit,
@@ -196,7 +255,7 @@ impl DownloadManager {
         output_dir: PathBuf,
         config_override: Option<DownloadConfig>,
     ) -> Result<String> {
-        self.enqueue_with_mode(url, output_dir, config_override, true)
+        self.enqueue_with_mode(url, output_dir, None, config_override, true)
     }
 
     /// Saves a single URL in the download list as `Paused` without starting it immediately.
@@ -206,13 +265,36 @@ impl DownloadManager {
         output_dir: PathBuf,
         config_override: Option<DownloadConfig>,
     ) -> Result<String> {
-        self.enqueue_with_mode(url, output_dir, config_override, false)
+        self.enqueue_with_mode(url, output_dir, None, config_override, false)
+    }
+
+    /// Enqueues a single URL with an optional filename hint (cleaned before saving).
+    pub fn enqueue_with_filename(
+        &self,
+        url: String,
+        output_dir: PathBuf,
+        filename_hint: Option<String>,
+        config_override: Option<DownloadConfig>,
+    ) -> Result<String> {
+        self.enqueue_with_mode(url, output_dir, filename_hint, config_override, true)
+    }
+
+    /// Saves a single URL as `Paused` with an optional filename hint (cleaned before saving).
+    pub fn enqueue_paused_with_filename(
+        &self,
+        url: String,
+        output_dir: PathBuf,
+        filename_hint: Option<String>,
+        config_override: Option<DownloadConfig>,
+    ) -> Result<String> {
+        self.enqueue_with_mode(url, output_dir, filename_hint, config_override, false)
     }
 
     fn enqueue_with_mode(
         &self,
         url: String,
         output_dir: PathBuf,
+        filename_hint: Option<String>,
         config_override: Option<DownloadConfig>,
         start_immediately: bool,
     ) -> Result<String> {
@@ -224,7 +306,11 @@ impl DownloadManager {
         }
 
         let id = generate_download_id(&url);
-        let filename = extract_filename(None, &url);
+        let filename = filename_hint
+            .as_deref()
+            .map(clean_filename)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| extract_filename(None, &url));
         let category = FileCategory::from_filename(&filename);
         let now = now_unix_secs();
         let initial_status = if start_immediately {
@@ -339,6 +425,272 @@ impl DownloadManager {
         }
     }
 
+    /// Checks if `url` / `filename_hint` in `output_dir` matches an existing download or file.
+    pub fn find_duplicate(
+        &self,
+        url: &str,
+        output_dir: &Path,
+        filename_hint: Option<&str>,
+    ) -> Option<DuplicateMatch> {
+        let trimmed_url = url.trim();
+        let clean_name = filename_hint
+            .map(clean_filename)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| extract_filename(None, trimmed_url));
+        let target_path = output_dir.join(&clean_name);
+
+        let inner = self.inner.lock().expect("download manager mutex poisoned");
+        for id in &inner.order {
+            let Some(item) = inner.items.get(id) else {
+                continue;
+            };
+            let same_path = same_destination_path(&item.file_path, &target_path);
+            let same_dir_and_url = item
+                .file_path
+                .parent()
+                .is_some_and(|p| same_destination_path(p, output_dir))
+                && item.url.trim() == trimmed_url;
+            if !same_path && !same_dir_and_url {
+                continue;
+            }
+
+            match item.status {
+                DownloadStatus::Active => {
+                    return Some(DuplicateMatch::AlreadyActive {
+                        existing_id: item.id.clone(),
+                        filename: item.filename.clone(),
+                    });
+                }
+                DownloadStatus::Completed => {
+                    let disk_path = if item.file_path.is_file() {
+                        Some(&item.file_path)
+                    } else if target_path.is_file() {
+                        Some(&target_path)
+                    } else {
+                        None
+                    };
+                    if let Some(p) = disk_path {
+                        let file_size = std::fs::metadata(p)
+                            .map(|m| m.len())
+                            .unwrap_or_else(|_| item.total_bytes.unwrap_or(item.downloaded_bytes));
+                        return Some(DuplicateMatch::AlreadyCompleted {
+                            existing_id: Some(item.id.clone()),
+                            filename: item.filename.clone(),
+                            file_path: p.to_path_buf(),
+                            file_size,
+                        });
+                    }
+                    // Completed item's file was removed from disk; allow fresh download.
+                    continue;
+                }
+                DownloadStatus::Pending
+                | DownloadStatus::Paused
+                | DownloadStatus::Failed
+                | DownloadStatus::Cancelled => {
+                    return Some(DuplicateMatch::Resumable {
+                        existing_id: item.id.clone(),
+                        filename: item.filename.clone(),
+                        file_path: item.file_path.clone(),
+                        status: item.status,
+                        downloaded_bytes: item.downloaded_bytes,
+                        total_bytes: item.total_bytes,
+                        existing_url: item.url.clone(),
+                    });
+                }
+            }
+        }
+
+        if target_path.is_file() {
+            let file_size = std::fs::metadata(&target_path)
+                .map(|m| m.len())
+                .unwrap_or(0);
+            return Some(DuplicateMatch::AlreadyCompleted {
+                existing_id: None,
+                filename: clean_name,
+                file_path: target_path,
+                file_size,
+            });
+        }
+
+        None
+    }
+
+    /// Attempts to resume an existing queued/paused/failed download.
+    ///
+    /// When `candidate` supplies a newer URL/config, downloads with no partial data switch to it
+    /// immediately; downloads with saved segments try resuming from the existing link first and
+    /// fall back to validating/refreshing with `candidate` automatically if needed.
+    pub fn try_resume_existing(
+        &self,
+        id: &str,
+        candidate: Option<(String, DownloadConfig)>,
+    ) -> Result<()> {
+        {
+            let mut inner = self.inner.lock().expect("download manager mutex poisoned");
+            if !inner.items.contains_key(id) {
+                return Err(AdmError::StateNotFound(id.to_string()));
+            }
+            let current_status = inner.items.get(id).map(|i| i.status).unwrap();
+            if current_status == DownloadStatus::Active {
+                return Ok(());
+            }
+
+            let has_partial = inner
+                .store
+                .get_download(id)
+                .ok()
+                .flatten()
+                .map(|(rec, segs)| !segs.is_empty() && Path::new(&rec.temp_path).exists())
+                .unwrap_or(false);
+
+            if let Some((new_url, mut new_cfg)) = candidate {
+                let new_url = new_url.trim().to_string();
+                let current_url = inner
+                    .items
+                    .get(id)
+                    .map(|i| i.url.clone())
+                    .unwrap_or_default();
+                new_cfg.state_db_path = Some(inner.db_path.clone());
+                if !new_url.is_empty() && new_url != current_url {
+                    if !has_partial {
+                        let _ = inner
+                            .store
+                            .update_download_link(id, &new_url, &new_url, None, None, false);
+                        if let Some(item) = inner.items.get_mut(id) {
+                            item.url = new_url;
+                        }
+                        inner.configs.insert(id.to_string(), new_cfg);
+                        inner.candidate_refresh.remove(id);
+                    } else {
+                        inner
+                            .candidate_refresh
+                            .insert(id.to_string(), (new_url, new_cfg));
+                    }
+                }
+            }
+
+            inner.resume_attempt_ids.insert(id.to_string());
+            if let Some(item) = inner.items.get_mut(id) {
+                item.status = DownloadStatus::Pending;
+                item.error_message = None;
+            }
+            let _ = inner.store.update_status(id, DownloadStatus::Pending);
+        }
+        self.dispatch_pending();
+        Ok(())
+    }
+
+    /// Validates a refreshed URL against the paused download's saved metadata/size, updates the
+    /// stored link without discarding saved segments, and queues it to resume.
+    pub async fn apply_refreshed_link(
+        &self,
+        id: &str,
+        new_url: String,
+        config_override: Option<DownloadConfig>,
+    ) -> Result<()> {
+        let new_url = new_url.trim().to_string();
+        let cfg = {
+            let inner = self.inner.lock().expect("download manager mutex poisoned");
+            if !inner.items.contains_key(id) {
+                return Err(AdmError::StateNotFound(id.to_string()));
+            }
+            let mut merged = inner
+                .configs
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| inner.default_config.clone());
+            merged.state_db_path = Some(inner.db_path.clone());
+            if let Some(ovr) = config_override {
+                if !ovr.headers.is_empty() {
+                    merged.headers = ovr.headers;
+                }
+                if !ovr.user_agent.trim().is_empty() {
+                    merged.user_agent = ovr.user_agent;
+                }
+            }
+            merged
+        };
+
+        DownloadEngine::new()
+            .validate_refreshed_link(id, &new_url, &cfg)
+            .await?;
+
+        {
+            let mut inner = self.inner.lock().expect("download manager mutex poisoned");
+            if let Some(item) = inner.items.get_mut(id) {
+                item.url = new_url;
+                item.status = DownloadStatus::Pending;
+                item.error_message = None;
+            }
+            inner.configs.insert(id.to_string(), cfg);
+            inner.candidate_refresh.remove(id);
+            inner.resume_attempt_ids.insert(id.to_string());
+            let _ = inner.store.update_status(id, DownloadStatus::Pending);
+        }
+        self.dispatch_pending();
+        Ok(())
+    }
+
+    /// Restarts an existing download from byte 0, optionally updating its URL and config first.
+    pub fn restart_with_url(
+        &self,
+        id: &str,
+        new_url: Option<String>,
+        new_config: Option<DownloadConfig>,
+    ) -> Result<()> {
+        let should_dispatch = {
+            let mut inner = self.inner.lock().expect("download manager mutex poisoned");
+            if !inner.items.contains_key(id) {
+                return Err(AdmError::StateNotFound(id.to_string()));
+            }
+            if let Some(url) = new_url
+                .map(|u| u.trim().to_string())
+                .filter(|u| !u.is_empty())
+            {
+                let _ = inner
+                    .store
+                    .update_download_link(id, &url, &url, None, None, false);
+                if let Some(item) = inner.items.get_mut(id) {
+                    item.url = url;
+                }
+            }
+            if let Some(mut cfg) = new_config {
+                cfg.state_db_path = Some(inner.db_path.clone());
+                inner.configs.insert(id.to_string(), cfg);
+            }
+            inner.candidate_refresh.remove(id);
+            inner.resume_attempt_ids.remove(id);
+
+            if let Some(handle) = inner.active_handles.get(id).cloned() {
+                inner.pending_restarts.insert(id.to_string());
+                handle.cancel();
+                false
+            } else {
+                reset_item_for_restart(&mut inner, id)?;
+                true
+            }
+        };
+        if should_dispatch {
+            self.dispatch_pending();
+        }
+        Ok(())
+    }
+
+    pub fn drain_resume_failures(&self) -> Vec<ResumeFailureEvent> {
+        let mut inner = self.inner.lock().expect("download manager mutex poisoned");
+        std::mem::take(&mut inner.resume_failures)
+    }
+
+    pub fn push_completed_duplicate_prompt(&self, prompt: CompletedDuplicatePrompt) {
+        let mut inner = self.inner.lock().expect("download manager mutex poisoned");
+        inner.completed_duplicate_prompts.push(prompt);
+    }
+
+    pub fn drain_completed_duplicate_prompts(&self) -> Vec<CompletedDuplicatePrompt> {
+        let mut inner = self.inner.lock().expect("download manager mutex poisoned");
+        std::mem::take(&mut inner.completed_duplicate_prompts)
+    }
+
     /// Marks a paused/failed/cancelled download as queued and dispatches when capacity allows.
     pub fn resume(&self, id: &str) -> Result<()> {
         {
@@ -355,6 +707,7 @@ impl DownloadManager {
             }
             item.status = DownloadStatus::Pending;
             item.error_message = None;
+            inner.resume_attempt_ids.insert(id.to_string());
             let _ = inner.store.update_status(id, DownloadStatus::Pending);
         }
         self.dispatch_pending();
@@ -688,6 +1041,8 @@ impl DownloadManager {
                         !segs.is_empty() && std::path::Path::new(&rec.temp_path).exists()
                     })
                     .unwrap_or(false);
+                let was_resume_attempt = inner.resume_attempt_ids.remove(&id);
+                let candidate_refresh = inner.candidate_refresh.remove(&id);
 
                 if let Some(item) = inner.items.get_mut(&id) {
                     item.status = DownloadStatus::Active;
@@ -701,6 +1056,8 @@ impl DownloadManager {
                     output_path,
                     config,
                     is_resume,
+                    was_resume_attempt,
+                    candidate_refresh,
                     control,
                 });
             }
@@ -720,6 +1077,7 @@ impl DownloadManager {
                         .lock()
                         .expect("download manager mutex poisoned");
                     if let Some(item) = inner.items.get_mut(&progress_id) {
+                        let need_name_sync = item.total_bytes.is_none();
                         item.downloaded_bytes = snap.downloaded_bytes;
                         item.total_bytes = snap.total_bytes;
                         item.speed_bps = snap.speed_bps;
@@ -730,15 +1088,37 @@ impl DownloadManager {
                             item.speed_history.remove(0);
                         }
                         item.speed_history.push(snap.speed_bps);
+                        if need_name_sync {
+                            if let Ok(Some((rec, _))) = inner.store.get_download(&progress_id) {
+                                let fp = PathBuf::from(&rec.file_path);
+                                if let Some(name) = fp.file_name().and_then(|n| n.to_str()) {
+                                    let cleaned = clean_filename(name);
+                                    if !cleaned.is_empty() {
+                                        if let Some(item) = inner.items.get_mut(&progress_id) {
+                                            item.file_path = fp;
+                                            item.filename = cleaned;
+                                            item.category =
+                                                FileCategory::from_filename(&item.filename);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             });
 
             self.rt.spawn(async move {
                 let engine = DownloadEngine::new();
-                let result = if launch.is_resume {
+                let candidate_url = launch.candidate_refresh.as_ref().map(|(u, _)| u.clone());
+                let mut result = if launch.is_resume {
                     engine
-                        .resume(&launch.id, launch.config, Some(tx), launch.control)
+                        .resume(
+                            &launch.id,
+                            launch.config.clone(),
+                            Some(tx.clone()),
+                            launch.control.clone(),
+                        )
                         .await
                 } else {
                     engine
@@ -746,12 +1126,46 @@ impl DownloadManager {
                             launch.id.clone(),
                             &launch.url,
                             &launch.output_path,
-                            launch.config,
-                            Some(tx),
-                            launch.control,
+                            launch.config.clone(),
+                            Some(tx.clone()),
+                            launch.control.clone(),
                         )
                         .await
                 };
+
+                // If resuming with the old URL failed and a duplicate handed us a fresh URL,
+                // validate and seamlessly retry resume with that candidate URL once.
+                if launch.is_resume {
+                    if let (Err(ref err), Some((cand_url, cand_cfg))) =
+                        (&result, launch.candidate_refresh)
+                    {
+                        if !matches!(err, AdmError::Paused | AdmError::Cancelled) {
+                            match engine
+                                .validate_refreshed_link(&launch.id, &cand_url, &cand_cfg)
+                                .await
+                            {
+                                Ok(_) => {
+                                    {
+                                        let mut inner = mgr
+                                            .inner
+                                            .lock()
+                                            .expect("download manager mutex poisoned");
+                                        if let Some(item) = inner.items.get_mut(&launch.id) {
+                                            item.url = cand_url;
+                                        }
+                                        inner.configs.insert(launch.id.clone(), cand_cfg.clone());
+                                    }
+                                    result = engine
+                                        .resume(&launch.id, cand_cfg, Some(tx), launch.control)
+                                        .await;
+                                }
+                                Err(refresh_err) => {
+                                    result = Err(refresh_err);
+                                }
+                            }
+                        }
+                    }
+                }
 
                 {
                     let mut inner = mgr.inner.lock().expect("download manager mutex poisoned");
@@ -789,8 +1203,22 @@ impl DownloadManager {
                                 item.status = DownloadStatus::Cancelled;
                             }
                             Err(err) => {
+                                let msg = err.to_string();
                                 item.status = DownloadStatus::Failed;
-                                item.error_message = Some(err.to_string());
+                                item.error_message = Some(msg.clone());
+                                if launch.is_resume || launch.was_resume_attempt {
+                                    let event = ResumeFailureEvent {
+                                        download_id: item.id.clone(),
+                                        filename: item.filename.clone(),
+                                        file_path: item.file_path.clone(),
+                                        current_url: item.url.clone(),
+                                        candidate_url,
+                                        downloaded_bytes: item.downloaded_bytes,
+                                        total_bytes: item.total_bytes,
+                                        reason: msg,
+                                    };
+                                    inner.resume_failures.push(event);
+                                }
                             }
                         }
                     }
@@ -836,4 +1264,18 @@ fn effective_limit(global_bps: u64, per_item_bps: Option<u64>) -> u64 {
         (g, Some(0)) => g,
         (g, Some(p)) => g.min(p),
     }
+}
+
+fn same_destination_path(a: &Path, b: &Path) -> bool {
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('\\', "/");
+        let s = s.strip_prefix("//?/").unwrap_or(&s);
+        let s = s.trim_end_matches('/');
+        if cfg!(any(windows, target_os = "macos")) {
+            s.to_ascii_lowercase()
+        } else {
+            s.to_string()
+        }
+    };
+    norm(a) == norm(b)
 }

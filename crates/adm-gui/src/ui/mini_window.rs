@@ -34,6 +34,7 @@ pub struct MiniSharedState {
     pub dismissed_ids: HashSet<String>,
     pub palette: Palette,
     pub restarted_ids: Vec<String>,
+    pub refresh_link_ids: Vec<String>,
     pub main_shown_from_mini: bool,
 }
 
@@ -44,6 +45,7 @@ impl MiniSharedState {
             dismissed_ids: HashSet::new(),
             palette,
             restarted_ids: Vec::new(),
+            refresh_link_ids: Vec::new(),
             main_shown_from_mini: false,
         }
     }
@@ -325,6 +327,10 @@ pub fn ensure_mini_viewport_for(
                         if icon_button(ui, IconKind::Restart, "Restart", true, pal).clicked() {
                             body_action = Some(MiniAction::Restart(selected_item.id.clone()));
                         }
+                        if icon_button(ui, IconKind::External, "Refresh Link", true, pal).clicked()
+                        {
+                            body_action = Some(MiniAction::RefreshLink(selected_item.id.clone()));
+                        }
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -381,6 +387,13 @@ pub fn ensure_mini_viewport_for(
                     }
                     let _ = manager.restart(&id);
                 }
+                MiniAction::RefreshLink(id) => {
+                    if let Ok(mut s) = shared.lock() {
+                        s.refresh_link_ids.push(id);
+                    }
+                    crate::tray::nudge_hidden_window_repaint(main_hwnd);
+                    mini_ctx.request_repaint_of(ViewportId::ROOT);
+                }
             }
         }
 
@@ -433,6 +446,7 @@ enum MiniAction {
     Resume(String),
     Cancel(String),
     Restart(String),
+    RefreshLink(String),
 }
 
 fn render_embedded_mini(
@@ -539,6 +553,13 @@ fn render_embedded_mini(
                     s.restarted_ids.push(id.clone());
                 }
                 let _ = manager.restart(&id);
+            }
+            MiniAction::RefreshLink(id) => {
+                if let Ok(mut s) = shared.lock() {
+                    s.refresh_link_ids.push(id);
+                }
+                crate::tray::nudge_hidden_window_repaint(main_hwnd);
+                ctx.request_repaint_of(ViewportId::ROOT);
             }
         }
     }

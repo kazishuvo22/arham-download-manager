@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-use adm_core::{DownloadConfig, DownloadManager, ProbeResult};
+use adm_core::{
+    CompletedDuplicatePrompt, DownloadConfig, DownloadManager, DuplicateMatch, ProbeResult,
+};
 use eframe::egui::{
     self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2, ViewportClass,
     ViewportCommand, ViewportId,
@@ -27,6 +29,9 @@ pub fn incoming_viewport_id_for(prompt_id: u64) -> ViewportId {
 pub enum IncomingCompletedEvent {
     Started(String),
     QueuedLater(String),
+    FocusExisting(String),
+    ResumedExisting(String),
+    PromptAlreadyCompleted(Box<CompletedDuplicatePrompt>),
 }
 
 /// Per-link state for one independent Start Download popup viewport.
@@ -435,27 +440,111 @@ pub fn ensure_incoming_viewport_for(
                                 cfg.max_connections = snap.connections;
                                 cfg.speed_limit_bps = bps;
                                 let output_dir = PathBuf::from(snap.dest_dir.trim());
-                                let res = if is_start_now {
-                                    manager.enqueue(url, output_dir, Some(cfg))
-                                } else {
-                                    manager.enqueue_paused(url, output_dir, Some(cfg))
-                                };
-                                match res {
-                                    Ok(id) => {
-                                        if let Ok(mut s) = shared.lock() {
-                                            s.completed_events.push(if is_start_now {
-                                                IncomingCompletedEvent::Started(id)
-                                            } else {
-                                                IncomingCompletedEvent::QueuedLater(id)
-                                            });
-                                            s.dismiss(prompt_id);
+                                let filename_hint = (!snap.filename.trim().is_empty())
+                                    .then(|| snap.filename.clone());
+                                if let Some(dup) = manager.find_duplicate(
+                                    &url,
+                                    &output_dir,
+                                    filename_hint.as_deref(),
+                                ) {
+                                    match dup {
+                                        DuplicateMatch::AlreadyCompleted {
+                                            existing_id,
+                                            filename,
+                                            file_path,
+                                            file_size,
+                                        } => {
+                                            if let Ok(mut s) = shared.lock() {
+                                                s.completed_events.push(
+                                                    IncomingCompletedEvent::PromptAlreadyCompleted(
+                                                        Box::new(CompletedDuplicatePrompt {
+                                                            existing_id,
+                                                            filename,
+                                                            file_path,
+                                                            file_size,
+                                                            new_url: url,
+                                                            output_dir,
+                                                            new_config: cfg,
+                                                        }),
+                                                    ),
+                                                );
+                                                s.dismiss(prompt_id);
+                                            }
+                                            keep_open = false;
                                         }
-                                        keep_open = false;
+                                        DuplicateMatch::AlreadyActive { existing_id, .. } => {
+                                            if let Ok(mut s) = shared.lock() {
+                                                s.completed_events.push(
+                                                    IncomingCompletedEvent::FocusExisting(
+                                                        existing_id,
+                                                    ),
+                                                );
+                                                s.dismiss(prompt_id);
+                                            }
+                                            keep_open = false;
+                                        }
+                                        DuplicateMatch::Resumable {
+                                            existing_id,
+                                            existing_url,
+                                            ..
+                                        } => {
+                                            if is_start_now {
+                                                let candidate =
+                                                    (url != existing_url).then_some((url, cfg));
+                                                let _ = manager
+                                                    .try_resume_existing(&existing_id, candidate);
+                                                if let Ok(mut s) = shared.lock() {
+                                                    s.completed_events.push(
+                                                        IncomingCompletedEvent::ResumedExisting(
+                                                            existing_id,
+                                                        ),
+                                                    );
+                                                    s.dismiss(prompt_id);
+                                                }
+                                            } else if let Ok(mut s) = shared.lock() {
+                                                s.completed_events.push(
+                                                    IncomingCompletedEvent::FocusExisting(
+                                                        existing_id,
+                                                    ),
+                                                );
+                                                s.dismiss(prompt_id);
+                                            }
+                                            keep_open = false;
+                                        }
                                     }
-                                    Err(e) => {
-                                        if let Ok(mut s) = shared.lock() {
-                                            if let Some(slot) = s.slots.get_mut(&prompt_id) {
-                                                slot.error = Some(e.to_string());
+                                } else {
+                                    let res = if is_start_now {
+                                        manager.enqueue_with_filename(
+                                            url,
+                                            output_dir,
+                                            filename_hint,
+                                            Some(cfg),
+                                        )
+                                    } else {
+                                        manager.enqueue_paused_with_filename(
+                                            url,
+                                            output_dir,
+                                            filename_hint,
+                                            Some(cfg),
+                                        )
+                                    };
+                                    match res {
+                                        Ok(id) => {
+                                            if let Ok(mut s) = shared.lock() {
+                                                s.completed_events.push(if is_start_now {
+                                                    IncomingCompletedEvent::Started(id)
+                                                } else {
+                                                    IncomingCompletedEvent::QueuedLater(id)
+                                                });
+                                                s.dismiss(prompt_id);
+                                            }
+                                            keep_open = false;
+                                        }
+                                        Err(e) => {
+                                            if let Ok(mut s) = shared.lock() {
+                                                if let Some(slot) = s.slots.get_mut(&prompt_id) {
+                                                    slot.error = Some(e.to_string());
+                                                }
                                             }
                                         }
                                     }
@@ -593,28 +682,104 @@ fn render_embedded_incoming(
                         cfg.max_connections = snap.connections;
                         cfg.speed_limit_bps = bps;
                         let output_dir = PathBuf::from(snap.dest_dir.trim());
-                        let res = if is_start_now {
-                            manager.enqueue(url, output_dir, Some(cfg))
-                        } else {
-                            manager.enqueue_paused(url, output_dir, Some(cfg))
-                        };
-                        match res {
-                            Ok(id) => {
-                                if let Ok(mut s) = shared.lock() {
-                                    s.completed_events.push(if is_start_now {
-                                        IncomingCompletedEvent::Started(id)
-                                    } else {
-                                        IncomingCompletedEvent::QueuedLater(id)
-                                    });
-                                    s.dismiss(prompt_id);
+                        let filename_hint =
+                            (!snap.filename.trim().is_empty()).then(|| snap.filename.clone());
+                        if let Some(dup) =
+                            manager.find_duplicate(&url, &output_dir, filename_hint.as_deref())
+                        {
+                            match dup {
+                                DuplicateMatch::AlreadyCompleted {
+                                    existing_id,
+                                    filename,
+                                    file_path,
+                                    file_size,
+                                } => {
+                                    if let Ok(mut s) = shared.lock() {
+                                        s.completed_events.push(
+                                            IncomingCompletedEvent::PromptAlreadyCompleted(
+                                                Box::new(CompletedDuplicatePrompt {
+                                                    existing_id,
+                                                    filename,
+                                                    file_path,
+                                                    file_size,
+                                                    new_url: url,
+                                                    output_dir,
+                                                    new_config: cfg,
+                                                }),
+                                            ),
+                                        );
+                                        s.dismiss(prompt_id);
+                                    }
                                 }
-                                crate::tray::nudge_hidden_window_repaint(main_hwnd);
-                                ctx.request_repaint_of(ViewportId::ROOT);
+                                DuplicateMatch::AlreadyActive { existing_id, .. } => {
+                                    if let Ok(mut s) = shared.lock() {
+                                        s.completed_events.push(
+                                            IncomingCompletedEvent::FocusExisting(existing_id),
+                                        );
+                                        s.dismiss(prompt_id);
+                                    }
+                                }
+                                DuplicateMatch::Resumable {
+                                    existing_id,
+                                    existing_url,
+                                    ..
+                                } => {
+                                    if is_start_now {
+                                        let candidate = (url != existing_url).then_some((url, cfg));
+                                        let _ =
+                                            manager.try_resume_existing(&existing_id, candidate);
+                                        if let Ok(mut s) = shared.lock() {
+                                            s.completed_events.push(
+                                                IncomingCompletedEvent::ResumedExisting(
+                                                    existing_id,
+                                                ),
+                                            );
+                                            s.dismiss(prompt_id);
+                                        }
+                                    } else if let Ok(mut s) = shared.lock() {
+                                        s.completed_events.push(
+                                            IncomingCompletedEvent::FocusExisting(existing_id),
+                                        );
+                                        s.dismiss(prompt_id);
+                                    }
+                                }
                             }
-                            Err(e) => {
-                                if let Ok(mut s) = shared.lock() {
-                                    if let Some(slot) = s.slots.get_mut(&prompt_id) {
-                                        slot.error = Some(e.to_string());
+                            crate::tray::nudge_hidden_window_repaint(main_hwnd);
+                            ctx.request_repaint_of(ViewportId::ROOT);
+                        } else {
+                            let res = if is_start_now {
+                                manager.enqueue_with_filename(
+                                    url,
+                                    output_dir,
+                                    filename_hint,
+                                    Some(cfg),
+                                )
+                            } else {
+                                manager.enqueue_paused_with_filename(
+                                    url,
+                                    output_dir,
+                                    filename_hint,
+                                    Some(cfg),
+                                )
+                            };
+                            match res {
+                                Ok(id) => {
+                                    if let Ok(mut s) = shared.lock() {
+                                        s.completed_events.push(if is_start_now {
+                                            IncomingCompletedEvent::Started(id)
+                                        } else {
+                                            IncomingCompletedEvent::QueuedLater(id)
+                                        });
+                                        s.dismiss(prompt_id);
+                                    }
+                                    crate::tray::nudge_hidden_window_repaint(main_hwnd);
+                                    ctx.request_repaint_of(ViewportId::ROOT);
+                                }
+                                Err(e) => {
+                                    if let Ok(mut s) = shared.lock() {
+                                        if let Some(slot) = s.slots.get_mut(&prompt_id) {
+                                            slot.error = Some(e.to_string());
+                                        }
                                     }
                                 }
                             }

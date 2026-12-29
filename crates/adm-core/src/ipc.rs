@@ -16,8 +16,8 @@ use tokio::sync::mpsc;
 
 use crate::config::DownloadConfig;
 use crate::error::{AdmError, Result};
-use crate::probe::extract_filename;
-use crate::queue::DownloadManager;
+use crate::probe::{clean_filename, extract_filename};
+use crate::queue::{CompletedDuplicatePrompt, DownloadManager, DuplicateMatch};
 
 const IPC_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_IPC_LINE_BYTES: usize = 256 * 1024;
@@ -421,7 +421,9 @@ fn dispatch_request(
                 .map(PathBuf::from)
                 .unwrap_or_else(|| default_dir.to_path_buf());
             let resolved_name = filename
-                .filter(|s| !s.trim().is_empty())
+                .as_deref()
+                .map(clean_filename)
+                .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| extract_filename(None, &url));
 
             let should_prompt = incoming_tx.is_some()
@@ -444,7 +446,74 @@ fn dispatch_request(
                 }
             }
 
-            match manager.enqueue(url, dest_dir, Some(cfg)) {
+            if let Some(dup) = manager.find_duplicate(&url, &dest_dir, Some(&resolved_name)) {
+                match dup {
+                    DuplicateMatch::AlreadyActive {
+                        existing_id,
+                        filename,
+                    } => {
+                        if let Some(tx) = notify_tx {
+                            let _ = tx.send(existing_id.clone());
+                        }
+                        if let Some(wake) = on_wake {
+                            wake();
+                        }
+                        return IpcResponse::Enqueued {
+                            download_id: existing_id,
+                            filename,
+                        };
+                    }
+                    DuplicateMatch::Resumable {
+                        existing_id,
+                        filename,
+                        existing_url,
+                        ..
+                    } => {
+                        let candidate = (url != existing_url).then_some((url, cfg));
+                        let _ = manager.try_resume_existing(&existing_id, candidate);
+                        if let Some(tx) = notify_tx {
+                            let _ = tx.send(existing_id.clone());
+                        }
+                        if let Some(wake) = on_wake {
+                            wake();
+                        }
+                        return IpcResponse::Enqueued {
+                            download_id: existing_id,
+                            filename,
+                        };
+                    }
+                    DuplicateMatch::AlreadyCompleted {
+                        existing_id,
+                        filename,
+                        file_path,
+                        file_size,
+                    } => {
+                        manager.push_completed_duplicate_prompt(CompletedDuplicatePrompt {
+                            existing_id,
+                            filename: filename.clone(),
+                            file_path,
+                            file_size,
+                            new_url: url,
+                            output_dir: dest_dir,
+                            new_config: cfg,
+                        });
+                        if let Some(wake) = on_wake {
+                            wake();
+                        }
+                        return IpcResponse::Enqueued {
+                            download_id: "duplicate-confirm".into(),
+                            filename,
+                        };
+                    }
+                }
+            }
+
+            match manager.enqueue_with_filename(
+                url,
+                dest_dir,
+                Some(resolved_name.clone()),
+                Some(cfg),
+            ) {
                 Ok(id) => {
                     if let Some(tx) = notify_tx {
                         let _ = tx.send(id.clone());
