@@ -5,6 +5,12 @@ All notable changes to **Arham Download Manager** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.4] - 2026-12-31
+
+### Fixed
+- **Popups always surface in front of the active window (`adm-gui`):** Newly opened and re-surfaced independent popups — mini download progress windows, after-download completion boxes, Start Download prompts, and Duplicate / Refresh Link dialogs — now open with a brief one-shot `AlwaysOnTop` hold (~300ms / >=2 painted frames) before automatically demoting back to `Normal`, ensuring they appear above whatever window you are working in instead of spawning behind it, without staying permanently pinned.
+- **Windows tray/window restore Z-order lift (`adm-gui`):** `restore_native_window` now pulses `HWND_TOPMOST` -> `HWND_NOTOPMOST` with a brief `AttachThreadInput` fallback when `SetForegroundWindow` is blocked by Windows' foreground lock, and avoids frame-0 `ViewportCommand::Focus` synthetic Alt keypresses on Windows background auto-popups.
+
 ## [0.5.3] - 2026-12-29
 
 ### Added
