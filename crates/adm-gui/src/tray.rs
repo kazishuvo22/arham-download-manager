@@ -166,9 +166,13 @@ pub fn restore_native_window(hwnd: Option<isize>) {
             const SPI_GETWORKAREA: u32 = 0x0030;
             const SM_CXSCREEN: i32 = 0;
             const SM_CYSCREEN: i32 = 1;
+            const HWND_TOPMOST: isize = -1;
+            const HWND_NOTOPMOST: isize = -2;
             const SWP_NOSIZE: u32 = 0x0001;
+            const SWP_NOMOVE: u32 = 0x0002;
             const SWP_NOZORDER: u32 = 0x0004;
             const SWP_NOACTIVATE: u32 = 0x0010;
+            const SWP_SHOWWINDOW: u32 = 0x0040;
 
             #[repr(C)]
             #[derive(Default)]
@@ -201,6 +205,10 @@ pub fn restore_native_window(hwnd: Option<isize>) {
                 fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
                 fn BringWindowToTop(hwnd: isize) -> i32;
                 fn SetForegroundWindow(hwnd: isize) -> i32;
+                fn GetForegroundWindow() -> isize;
+                fn GetWindowThreadProcessId(hwnd: isize, process_id: *mut u32) -> u32;
+                fn GetCurrentThreadId() -> u32;
+                fn AttachThreadInput(id_attach: u32, id_attach_to: u32, attach: i32) -> i32;
                 fn InvalidateRect(hwnd: isize, rect: *const core::ffi::c_void, erase: i32) -> i32;
             }
 
@@ -239,8 +247,40 @@ pub fn restore_native_window(hwnd: Option<isize>) {
                     SW_SHOW
                 };
                 ShowWindow(h, cmd);
+                // Pulse TOPMOST -> NOTOPMOST so the window lifts above other processes'
+                // foreground windows even when Windows' foreground lock is active.
+                SetWindowPos(
+                    h,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
+                SetWindowPos(
+                    h,
+                    HWND_NOTOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                );
                 BringWindowToTop(h);
-                SetForegroundWindow(h);
+                if SetForegroundWindow(h) == 0 {
+                    let fg = GetForegroundWindow();
+                    if fg != 0 && fg != h {
+                        let fg_tid = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+                        let cur_tid = GetCurrentThreadId();
+                        if fg_tid != 0 && fg_tid != cur_tid {
+                            AttachThreadInput(cur_tid, fg_tid, 1);
+                            BringWindowToTop(h);
+                            SetForegroundWindow(h);
+                            AttachThreadInput(cur_tid, fg_tid, 0);
+                        }
+                    }
+                }
                 InvalidateRect(h, std::ptr::null(), 0);
             }
         }

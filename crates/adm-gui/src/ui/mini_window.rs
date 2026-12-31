@@ -1,11 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adm_core::{DownloadManager, DownloadStatus, ManagedDownload, SegmentState};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, ResizeDirection, RichText, Sense, Stroke,
-    Vec2, ViewportClass, ViewportCommand, ViewportId,
+    Vec2, ViewportClass, ViewportCommand, ViewportId, WindowLevel,
 };
 
 use crate::theme::Palette;
@@ -17,6 +17,122 @@ pub fn mini_viewport_id_for(id: &str) -> ViewportId {
     ViewportId::from_hash_of(("adm_mini_progress_window", id))
 }
 
+/// How long a newly opened or re-surfaced independent popup holds `WindowLevel::AlwaysOnTop`
+/// so the OS places it above the user's current foreground window before demoting it to `Normal`.
+pub const POPUP_TOPMOST_HOLD: Duration = Duration::from_millis(300);
+
+const POPUP_MIN_PAINTED_FRAMES: u8 = 2;
+
+/// Follow-up viewport command action returned by [`PopupSurfaceState::on_frame_painted`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupSurfaceAction {
+    None,
+    ScheduleDemoteCheck(Duration),
+    DemoteToNormal,
+}
+
+/// Per-frame Z-order instruction produced by [`PopupSurfaceState::on_frame_painted`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PopupSurfaceStep {
+    pub ensure_topmost: bool,
+    pub action: PopupSurfaceAction,
+}
+
+/// One-shot surface-to-front state machine for independent deferred popup viewports.
+///
+/// Opens at `WindowLevel::AlwaysOnTop` so Windows/macOS/Linux reliably place the popup in front
+/// of whatever window the user is currently working in, then demotes back to `WindowLevel::Normal`
+/// once painted and held for [`POPUP_TOPMOST_HOLD`] so the popup never permanently blocks other apps.
+#[derive(Debug, Clone)]
+pub struct PopupSurfaceState {
+    topmost_pending: bool,
+    painted_frames: u8,
+    first_painted_at: Option<Instant>,
+    needs_initial_raise: bool,
+}
+
+impl Default for PopupSurfaceState {
+    fn default() -> Self {
+        Self::raised()
+    }
+}
+
+impl PopupSurfaceState {
+    pub fn raised() -> Self {
+        Self {
+            topmost_pending: true,
+            painted_frames: 0,
+            first_painted_at: None,
+            needs_initial_raise: true,
+        }
+    }
+
+    pub fn request_raise(&mut self) {
+        *self = Self::raised();
+    }
+
+    pub fn cancel(&mut self) -> bool {
+        let was_topmost = self.topmost_pending;
+        self.topmost_pending = false;
+        self.needs_initial_raise = false;
+        self.painted_frames = 0;
+        self.first_painted_at = None;
+        was_topmost
+    }
+
+    pub fn window_level(&self) -> WindowLevel {
+        if self.topmost_pending {
+            WindowLevel::AlwaysOnTop
+        } else {
+            WindowLevel::Normal
+        }
+    }
+
+    pub fn on_frame_painted(&mut self, now: Instant) -> PopupSurfaceStep {
+        if !self.topmost_pending {
+            return PopupSurfaceStep {
+                ensure_topmost: false,
+                action: PopupSurfaceAction::None,
+            };
+        }
+        let ensure_topmost = std::mem::take(&mut self.needs_initial_raise);
+        self.painted_frames = self.painted_frames.saturating_add(1);
+        let first = *self.first_painted_at.get_or_insert(now);
+        let elapsed = now.saturating_duration_since(first);
+        if self.painted_frames >= POPUP_MIN_PAINTED_FRAMES && elapsed >= POPUP_TOPMOST_HOLD {
+            self.topmost_pending = false;
+            PopupSurfaceStep {
+                ensure_topmost,
+                action: PopupSurfaceAction::DemoteToNormal,
+            }
+        } else {
+            let remaining = POPUP_TOPMOST_HOLD
+                .saturating_sub(elapsed)
+                .max(Duration::from_millis(16));
+            PopupSurfaceStep {
+                ensure_topmost,
+                action: PopupSurfaceAction::ScheduleDemoteCheck(remaining),
+            }
+        }
+    }
+}
+
+/// Applies a [`PopupSurfaceStep`] to the current deferred popup viewport.
+pub fn apply_popup_surface_step(ctx: &egui::Context, step: PopupSurfaceStep) {
+    if step.ensure_topmost {
+        ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::AlwaysOnTop));
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+    }
+    match step.action {
+        PopupSurfaceAction::None => {}
+        PopupSurfaceAction::ScheduleDemoteCheck(delay) => ctx.request_repaint_after(delay),
+        PopupSurfaceAction::DemoteToNormal => {
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
+        }
+    }
+}
+
 /// Per-download state for one independent mini progress window.
 #[derive(Debug, Default, Clone)]
 pub struct MiniWindowSlot {
@@ -24,6 +140,7 @@ pub struct MiniWindowSlot {
     pub rendered_once: bool,
     pub last_title: String,
     pub hwnd: Option<isize>,
+    pub surface: PopupSurfaceState,
 }
 
 /// Shared state synchronized between the main window, each deferred mini progress viewport,
@@ -57,6 +174,7 @@ impl MiniSharedState {
             slot.rendered_once = false;
         }
         slot.visible = true;
+        slot.surface.request_raise();
     }
 
     pub fn hwnd_for(&self, id: &str) -> Option<isize> {
@@ -83,6 +201,16 @@ pub fn ensure_mini_viewport_for(
     let offset = (slot_index % 6) as f32 * 36.0;
     let init_pos = [120.0 + offset, 90.0 + offset];
 
+    let window_level = shared
+        .lock()
+        .ok()
+        .and_then(|s| {
+            s.slots
+                .get(&download_id)
+                .map(|sl| sl.surface.window_level())
+        })
+        .unwrap_or(WindowLevel::AlwaysOnTop);
+
     let builder = egui::ViewportBuilder::default()
         .with_title(format!("Arham — Download Progress [{short_id}]"))
         .with_decorations(false)
@@ -90,6 +218,7 @@ pub fn ensure_mini_viewport_for(
         .with_inner_size([540.0, 440.0])
         .with_min_inner_size([460.0, 360.0])
         .with_resizable(true)
+        .with_window_level(window_level)
         .with_icon(Arc::clone(app_icon));
 
     let vp_id = mini_viewport_id_for(&download_id);
@@ -144,11 +273,13 @@ pub fn ensure_mini_viewport_for(
         // destroying the viewport or pausing/canceling the download.
         if mini_ctx.input(|i| i.viewport().close_requested()) {
             mini_ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            mini_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             if let Ok(mut s) = shared.lock() {
                 let slot = s.slots.entry(download_id.clone()).or_default();
                 slot.visible = false;
                 slot.rendered_once = false;
+                slot.surface.cancel();
                 s.dismissed_ids.insert(download_id.clone());
             }
             crate::tray::nudge_hidden_window_repaint(main_hwnd);
@@ -169,6 +300,12 @@ pub fn ensure_mini_viewport_for(
         };
 
         if !visible {
+            if let Ok(mut s) = shared.lock() {
+                if let Some(slot) = s.slots.get_mut(&download_id) {
+                    slot.surface.cancel();
+                }
+            }
+            mini_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             return;
         }
@@ -182,8 +319,10 @@ pub fn ensure_mini_viewport_for(
                 if let Some(slot) = s.slots.get_mut(&download_id) {
                     slot.visible = false;
                     slot.rendered_once = false;
+                    slot.surface.cancel();
                 }
             }
+            mini_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             crate::tray::nudge_hidden_window_repaint(main_hwnd);
             mini_ctx.request_repaint_of(ViewportId::ROOT);
@@ -352,11 +491,17 @@ pub fn ensure_mini_viewport_for(
                 render_mini_body(ui, selected_item, pct_f32, pal);
             });
 
+        let os_minimized = mini_ctx.input(|i| i.viewport().minimized) == Some(true);
+        let mut surface_step = None;
         if let Ok(mut s) = shared.lock() {
-            s.slots
-                .entry(download_id.clone())
-                .or_default()
-                .rendered_once = true;
+            let slot = s.slots.entry(download_id.clone()).or_default();
+            slot.rendered_once = true;
+            if !hide_this_mini && !show_main_window && !minimize_to_taskbar && !os_minimized {
+                surface_step = Some(slot.surface.on_frame_painted(Instant::now()));
+            }
+        }
+        if let Some(step) = surface_step {
+            apply_popup_surface_step(mini_ctx, step);
         }
 
         // Subtle crisp 1px outer frame border for the borderless window.
@@ -397,8 +542,18 @@ pub fn ensure_mini_viewport_for(
             }
         }
 
-        if minimize_to_taskbar {
-            mini_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        if minimize_to_taskbar || os_minimized {
+            let was_topmost = shared
+                .lock()
+                .ok()
+                .and_then(|mut s| s.slots.get_mut(&download_id).map(|sl| sl.surface.cancel()))
+                .unwrap_or(false);
+            if was_topmost || minimize_to_taskbar {
+                mini_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
+            }
+            if minimize_to_taskbar {
+                mini_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
         }
 
         if hide_this_mini {
@@ -406,8 +561,10 @@ pub fn ensure_mini_viewport_for(
                 let slot = s.slots.entry(download_id.clone()).or_default();
                 slot.visible = false;
                 slot.rendered_once = false;
+                slot.surface.cancel();
                 s.dismissed_ids.insert(download_id.clone());
             }
+            mini_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             crate::tray::nudge_hidden_window_repaint(main_hwnd);
             mini_ctx.request_repaint_of(ViewportId::ROOT);
@@ -419,9 +576,11 @@ pub fn ensure_mini_viewport_for(
                 let slot = s.slots.entry(download_id.clone()).or_default();
                 slot.visible = false;
                 slot.rendered_once = false;
+                slot.surface.cancel();
                 s.dismissed_ids.insert(download_id.clone());
                 s.main_shown_from_mini = true;
             }
+            mini_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
             mini_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             crate::tray::restore_native_window(main_hwnd);
             mini_ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(true));
@@ -1016,5 +1175,57 @@ fn capture_mini_hwnd(exclude_hwnds: &[isize], short_id: &str) -> Option<isize> {
         Some(ctx.fallback)
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popup_surface_state_starts_topmost_and_demotes_after_hold_and_frames() {
+        let mut s = PopupSurfaceState::raised();
+        assert_eq!(s.window_level(), WindowLevel::AlwaysOnTop);
+
+        let t0 = Instant::now();
+        let step1 = s.on_frame_painted(t0);
+        assert!(step1.ensure_topmost);
+        assert!(matches!(
+            step1.action,
+            PopupSurfaceAction::ScheduleDemoteCheck(_)
+        ));
+        assert_eq!(s.window_level(), WindowLevel::AlwaysOnTop);
+
+        // Even after hold elapses on frame 1, wait until >= POPUP_MIN_PAINTED_FRAMES.
+        let step2 = s.on_frame_painted(t0 + Duration::from_millis(50));
+        assert!(!step2.ensure_topmost);
+        assert!(matches!(
+            step2.action,
+            PopupSurfaceAction::ScheduleDemoteCheck(_)
+        ));
+        assert_eq!(s.window_level(), WindowLevel::AlwaysOnTop);
+
+        let step3 = s.on_frame_painted(t0 + POPUP_TOPMOST_HOLD);
+        assert!(!step3.ensure_topmost);
+        assert_eq!(step3.action, PopupSurfaceAction::DemoteToNormal);
+        assert_eq!(s.window_level(), WindowLevel::Normal);
+
+        let step4 = s.on_frame_painted(t0 + POPUP_TOPMOST_HOLD + Duration::from_secs(1));
+        assert!(!step4.ensure_topmost);
+        assert_eq!(step4.action, PopupSurfaceAction::None);
+    }
+
+    #[test]
+    fn popup_surface_state_cancel_clears_topmost_and_request_raise_rearms() {
+        let mut s = PopupSurfaceState::raised();
+        assert_eq!(s.window_level(), WindowLevel::AlwaysOnTop);
+        assert!(s.cancel());
+        assert_eq!(s.window_level(), WindowLevel::Normal);
+        assert!(!s.cancel());
+
+        s.request_raise();
+        assert_eq!(s.window_level(), WindowLevel::AlwaysOnTop);
+        let step = s.on_frame_painted(Instant::now());
+        assert!(step.ensure_topmost);
     }
 }

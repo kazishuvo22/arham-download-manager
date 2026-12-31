@@ -1,20 +1,23 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adm_core::{
     CompletedDuplicatePrompt, DownloadConfig, DownloadManager, DuplicateMatch, ProbeResult,
 };
 use eframe::egui::{
     self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2, ViewportClass,
-    ViewportCommand, ViewportId,
+    ViewportCommand, ViewportId, WindowLevel,
 };
 
 use crate::theme::{input_margin, Palette};
 use crate::ui::format::{format_bytes, parse_rate};
 use crate::ui::icons::{icon_button, paint_icon, primary_icon_button, IconKind};
-use crate::ui::mini_window::{handle_borderless_resize, titlebar_icon_btn, truncate_middle};
+use crate::ui::mini_window::{
+    apply_popup_surface_step, handle_borderless_resize, titlebar_icon_btn, truncate_middle,
+    PopupSurfaceState,
+};
 
 /// Default logical size for each independent Start Download window.
 pub const INCOMING_WINDOW_SIZE: Vec2 = Vec2::new(540.0, 360.0);
@@ -38,6 +41,7 @@ pub enum IncomingCompletedEvent {
 pub struct IncomingWindowSlot {
     pub slot_index: usize,
     pub rendered_once: bool,
+    pub surface: PopupSurfaceState,
     pub last_title: String,
     pub url: String,
     pub filename: String,
@@ -120,6 +124,7 @@ impl IncomingSharedState {
             IncomingWindowSlot {
                 slot_index,
                 rendered_once: false,
+                surface: PopupSurfaceState::raised(),
                 last_title: String::new(),
                 url,
                 filename,
@@ -217,6 +222,12 @@ pub fn ensure_incoming_viewport_for(
 
     let init_pos = incoming_window_position(monitor_size, INCOMING_WINDOW_SIZE, slot_index);
 
+    let window_level = shared
+        .lock()
+        .ok()
+        .and_then(|s| s.slots.get(&prompt_id).map(|sl| sl.surface.window_level()))
+        .unwrap_or(WindowLevel::AlwaysOnTop);
+
     let builder = egui::ViewportBuilder::default()
         .with_title(os_title)
         .with_decorations(false)
@@ -224,6 +235,7 @@ pub fn ensure_incoming_viewport_for(
         .with_inner_size([INCOMING_WINDOW_SIZE.x, INCOMING_WINDOW_SIZE.y])
         .with_min_inner_size([460.0, 310.0])
         .with_resizable(true)
+        .with_window_level(window_level)
         .with_icon(Arc::clone(app_icon));
 
     let vp_id = incoming_viewport_id_for(prompt_id);
@@ -235,6 +247,7 @@ pub fn ensure_incoming_viewport_for(
 
         if vp_ctx.input(|i| i.viewport().close_requested()) {
             vp_ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            vp_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
             vp_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             if let Ok(mut s) = shared.lock() {
                 s.dismiss(prompt_id);
@@ -263,6 +276,7 @@ pub fn ensure_incoming_viewport_for(
                 palette: pal,
             })
         }) else {
+            vp_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
             vp_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             crate::tray::nudge_hidden_window_repaint(main_hwnd);
             vp_ctx.request_repaint_of(ViewportId::ROOT);
@@ -564,14 +578,35 @@ pub fn ensure_incoming_viewport_for(
         }
 
         if !keep_open {
+            vp_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
             vp_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             crate::tray::nudge_hidden_window_repaint(main_hwnd);
             vp_ctx.request_repaint_of(ViewportId::ROOT);
             return;
         }
 
-        if minimize_to_taskbar {
-            vp_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        let os_minimized = vp_ctx.input(|i| i.viewport().minimized) == Some(true);
+        if minimize_to_taskbar || os_minimized {
+            let was_topmost = shared
+                .lock()
+                .ok()
+                .and_then(|mut s| s.slots.get_mut(&prompt_id).map(|sl| sl.surface.cancel()))
+                .unwrap_or(false);
+            if was_topmost || minimize_to_taskbar {
+                vp_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
+            }
+            if minimize_to_taskbar {
+                vp_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+        } else {
+            let surface_step = shared.lock().ok().and_then(|mut s| {
+                s.slots
+                    .get_mut(&prompt_id)
+                    .map(|sl| sl.surface.on_frame_painted(Instant::now()))
+            });
+            if let Some(step) = surface_step {
+                apply_popup_surface_step(vp_ctx, step);
+            }
         }
 
         if snap.probing {

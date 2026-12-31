@@ -1,16 +1,20 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use eframe::egui::{
     self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2, ViewportClass,
-    ViewportCommand, ViewportId,
+    ViewportCommand, ViewportId, WindowLevel,
 };
 
 use crate::theme::Palette;
 use crate::ui::format::{format_bytes, open_containing_folder, open_file};
 use crate::ui::icons::{icon_button, paint_icon, primary_icon_button, IconKind};
-use crate::ui::mini_window::{handle_borderless_resize, titlebar_icon_btn, truncate_middle};
+use crate::ui::mini_window::{
+    apply_popup_surface_step, handle_borderless_resize, titlebar_icon_btn, truncate_middle,
+    PopupSurfaceState,
+};
 
 /// Default logical size for each independent Download Complete window.
 pub const COMPLETE_WINDOW_SIZE: Vec2 = Vec2::new(500.0, 240.0);
@@ -35,6 +39,7 @@ pub struct CompleteWindowSlot {
     pub notification: CompletedNotification,
     pub slot_index: usize,
     pub rendered_once: bool,
+    pub surface: PopupSurfaceState,
 }
 
 /// Shared state synchronized between the main app loop and per-file completion viewports.
@@ -67,6 +72,7 @@ impl CompleteSharedState {
                 notification,
                 slot_index,
                 rendered_once: false,
+                surface: PopupSurfaceState::raised(),
             },
         );
         slot_index
@@ -141,6 +147,16 @@ pub fn ensure_complete_viewport_for(
 
     let init_pos = complete_window_position(monitor_size, COMPLETE_WINDOW_SIZE, slot_index);
 
+    let window_level = shared
+        .lock()
+        .ok()
+        .and_then(|s| {
+            s.slots
+                .get(&download_id)
+                .map(|sl| sl.surface.window_level())
+        })
+        .unwrap_or(WindowLevel::AlwaysOnTop);
+
     let builder = egui::ViewportBuilder::default()
         .with_title(os_title)
         .with_decorations(false)
@@ -148,6 +164,7 @@ pub fn ensure_complete_viewport_for(
         .with_inner_size([COMPLETE_WINDOW_SIZE.x, COMPLETE_WINDOW_SIZE.y])
         .with_min_inner_size([440.0, 210.0])
         .with_resizable(true)
+        .with_window_level(window_level)
         .with_icon(Arc::clone(app_icon));
 
     let vp_id = complete_viewport_id_for(&download_id);
@@ -159,6 +176,7 @@ pub fn ensure_complete_viewport_for(
 
         if vp_ctx.input(|i| i.viewport().close_requested()) {
             vp_ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            vp_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
             vp_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             if let Ok(mut s) = shared.lock() {
                 s.dismiss(&download_id);
@@ -172,6 +190,7 @@ pub fn ensure_complete_viewport_for(
             Ok(s) => match s.slots.get(&download_id) {
                 Some(slot) => (slot.notification.clone(), s.palette),
                 None => {
+                    vp_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
                     vp_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                     crate::tray::nudge_hidden_window_repaint(main_hwnd);
                     vp_ctx.request_repaint_of(ViewportId::ROOT);
@@ -313,8 +332,32 @@ pub fn ensure_complete_viewport_for(
             action = Some(CompleteAction::Dismiss);
         }
 
-        if minimize_to_taskbar {
-            vp_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        let os_minimized = vp_ctx.input(|i| i.viewport().minimized) == Some(true);
+        let mut surface_step = None;
+        if let Ok(mut s) = shared.lock() {
+            if let Some(slot) = s.slots.get_mut(&download_id) {
+                slot.rendered_once = true;
+                if action.is_none() && !minimize_to_taskbar && !os_minimized {
+                    surface_step = Some(slot.surface.on_frame_painted(Instant::now()));
+                }
+            }
+        }
+        if let Some(step) = surface_step {
+            apply_popup_surface_step(vp_ctx, step);
+        }
+
+        if minimize_to_taskbar || os_minimized {
+            let was_topmost = shared
+                .lock()
+                .ok()
+                .and_then(|mut s| s.slots.get_mut(&download_id).map(|sl| sl.surface.cancel()))
+                .unwrap_or(false);
+            if was_topmost || minimize_to_taskbar {
+                vp_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
+            }
+            if minimize_to_taskbar {
+                vp_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
         }
 
         if let Some(act) = action {
@@ -326,6 +369,7 @@ pub fn ensure_complete_viewport_for(
             if let Ok(mut s) = shared.lock() {
                 s.dismiss(&download_id);
             }
+            vp_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
             vp_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             crate::tray::nudge_hidden_window_repaint(main_hwnd);
             vp_ctx.request_repaint_of(ViewportId::ROOT);
@@ -489,6 +533,10 @@ mod tests {
         assert_eq!(state.open(sample_notification("1")), 0);
         assert_eq!(state.open(sample_notification("2")), 1);
         assert_eq!(state.slots.len(), 2);
+        assert_eq!(
+            state.slots["1"].surface.window_level(),
+            WindowLevel::AlwaysOnTop
+        );
 
         state.dismiss("1");
         assert_eq!(state.slots.len(), 1);

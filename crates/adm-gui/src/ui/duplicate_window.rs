@@ -1,19 +1,22 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use adm_core::{CompletedDuplicatePrompt, DownloadConfig, DownloadManager, ResumeFailureEvent};
 use eframe::egui::{
     self, Color32, CornerRadius, Pos2, Rect, RichText, Sense, Stroke, Vec2, ViewportClass,
-    ViewportCommand, ViewportId,
+    ViewportCommand, ViewportId, WindowLevel,
 };
 use tokio::runtime::Handle;
 
 use crate::theme::{input_margin, Palette};
 use crate::ui::format::{format_bytes, open_file};
 use crate::ui::icons::{icon_button, paint_icon, primary_icon_button, IconKind};
-use crate::ui::mini_window::{handle_borderless_resize, titlebar_icon_btn, truncate_middle};
+use crate::ui::mini_window::{
+    apply_popup_surface_step, handle_borderless_resize, titlebar_icon_btn, truncate_middle,
+    PopupSurfaceState,
+};
 
 /// Default logical size for each independent Duplicate / Refresh Link popup window.
 pub const DUPLICATE_WINDOW_SIZE: Vec2 = Vec2::new(540.0, 290.0);
@@ -60,6 +63,7 @@ pub enum DuplicateSlotKind {
 pub struct DuplicateWindowSlot {
     pub slot_index: usize,
     pub rendered_once: bool,
+    pub surface: PopupSurfaceState,
     pub kind: DuplicateSlotKind,
 }
 
@@ -142,6 +146,7 @@ impl DuplicateSharedState {
                 if same_path(file_path, &prompt.file_path) {
                     *new_url = prompt.new_url;
                     **new_config = prompt.new_config;
+                    slot.surface.request_raise();
                     return id;
                 }
             }
@@ -158,6 +163,7 @@ impl DuplicateSharedState {
             DuplicateWindowSlot {
                 slot_index,
                 rendered_once: false,
+                surface: PopupSurfaceState::raised(),
                 kind: DuplicateSlotKind::AlreadyCompleted {
                     existing_id: prompt.existing_id,
                     filename: prompt.filename,
@@ -196,6 +202,7 @@ impl DuplicateSharedState {
                     if let Some(cand) = ev.candidate_url {
                         *new_url_input = cand;
                     }
+                    slot.surface.request_raise();
                     return id;
                 }
             }
@@ -213,6 +220,7 @@ impl DuplicateSharedState {
             DuplicateWindowSlot {
                 slot_index,
                 rendered_once: false,
+                surface: PopupSurfaceState::raised(),
                 kind: DuplicateSlotKind::ResumeRecovery {
                     download_id: ev.download_id,
                     filename: ev.filename,
@@ -311,6 +319,12 @@ pub fn ensure_duplicate_viewport_for(
         .unwrap_or_else(|| "Arham Download Manager".into());
     let init_pos = duplicate_window_position(monitor_size, DUPLICATE_WINDOW_SIZE, slot_index);
 
+    let window_level = shared
+        .lock()
+        .ok()
+        .and_then(|s| s.slots.get(&slot_id).map(|sl| sl.surface.window_level()))
+        .unwrap_or(WindowLevel::AlwaysOnTop);
+
     let builder = egui::ViewportBuilder::default()
         .with_title(os_title)
         .with_decorations(false)
@@ -318,6 +332,7 @@ pub fn ensure_duplicate_viewport_for(
         .with_inner_size([DUPLICATE_WINDOW_SIZE.x, DUPLICATE_WINDOW_SIZE.y])
         .with_min_inner_size([460.0, 250.0])
         .with_resizable(true)
+        .with_window_level(window_level)
         .with_icon(Arc::clone(app_icon));
 
     let vp_id = duplicate_viewport_id_for(slot_id);
@@ -328,6 +343,7 @@ pub fn ensure_duplicate_viewport_for(
 
         if vp_ctx.input(|i| i.viewport().close_requested()) {
             vp_ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            vp_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
             vp_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             if let Ok(mut s) = shared.lock() {
                 s.dismiss(slot_id);
@@ -351,6 +367,7 @@ pub fn ensure_duplicate_viewport_for(
             }
         });
         if validated_ok == Some(true) {
+            vp_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
             vp_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             crate::tray::nudge_hidden_window_repaint(main_hwnd);
             vp_ctx.request_repaint_of(ViewportId::ROOT);
@@ -360,6 +377,7 @@ pub fn ensure_duplicate_viewport_for(
         let (pal, header_label, is_completed_kind, is_validating, mut new_url_edit) = {
             let Ok(s) = shared.lock() else { return };
             let Some(slot) = s.slots.get(&slot_id) else {
+                vp_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
                 vp_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
                 crate::tray::nudge_hidden_window_repaint(main_hwnd);
                 vp_ctx.request_repaint_of(ViewportId::ROOT);
@@ -873,14 +891,38 @@ pub fn ensure_duplicate_viewport_for(
         }
 
         if !keep_open {
+            vp_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
             vp_ctx.send_viewport_cmd(ViewportCommand::Visible(false));
             crate::tray::nudge_hidden_window_repaint(main_hwnd);
             vp_ctx.request_repaint_of(ViewportId::ROOT);
             return;
         }
 
-        if minimize_to_taskbar {
-            vp_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+        let os_minimized = vp_ctx.input(|i| i.viewport().minimized) == Some(true);
+        if minimize_to_taskbar || os_minimized {
+            let was_topmost = shared
+                .lock()
+                .ok()
+                .and_then(|mut s| s.slots.get_mut(&slot_id).map(|sl| sl.surface.cancel()))
+                .unwrap_or(false);
+            if was_topmost || minimize_to_taskbar {
+                vp_ctx.send_viewport_cmd(ViewportCommand::WindowLevel(WindowLevel::Normal));
+            }
+            if minimize_to_taskbar {
+                vp_ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+            }
+        } else {
+            let surface_step = shared
+                .lock()
+                .ok()
+                .and_then(|mut s| {
+                    s.slots
+                        .get_mut(&slot_id)
+                        .map(|sl| sl.surface.on_frame_painted(Instant::now()))
+                });
+            if let Some(step) = surface_step {
+                apply_popup_surface_step(vp_ctx, step);
+            }
         }
 
         if is_validating {

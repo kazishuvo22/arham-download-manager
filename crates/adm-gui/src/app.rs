@@ -562,6 +562,7 @@ impl AdmApp {
         let vp = mini_viewport_id_for(&id);
         ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Minimized(false));
+        #[cfg(not(windows))]
         ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Focus);
         ctx.request_repaint_of(vp);
     }
@@ -1712,6 +1713,7 @@ impl eframe::App for AdmApp {
             if newly_opened_complete_ids.contains(id) {
                 ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Minimized(false));
+                #[cfg(not(windows))]
                 ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Focus);
             }
             if !rendered_once {
@@ -1782,6 +1784,7 @@ impl eframe::App for AdmApp {
             if focus_incoming_ids.contains(prompt_id) {
                 ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Minimized(false));
+                #[cfg(not(windows))]
                 ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Focus);
             }
             if !rendered_once {
@@ -1819,6 +1822,7 @@ impl eframe::App for AdmApp {
             if focus_duplicate_ids.contains(slot_id) {
                 ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Minimized(false));
+                #[cfg(not(windows))]
                 ctx.send_viewport_cmd_to(vp, egui::ViewportCommand::Focus);
             }
             if !rendered_once {
